@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { getSessionId } from "@/lib/session";
 import { getApiKey } from "@/lib/apikey";
+import { getModelChoice } from "@/lib/model";
 import type { ClientIdea, Difficulty, ModelChoice } from "@/lib/types";
 import SkillPicker from "./SkillPicker";
 import InterestField from "./InterestField";
@@ -30,7 +31,7 @@ export default function IdeaForm({ onGenerated }: { onGenerated: (r: GenerateRes
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
   const [weeks, setWeeks] = useState("12");
   const [count, setCount] = useState("4");
-  const [model, setModel] = useState<ModelChoice>("auto");
+  const [model, setModel] = useState<ModelChoice>(() => getModelChoice());
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 

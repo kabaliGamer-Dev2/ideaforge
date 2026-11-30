@@ -159,7 +159,7 @@ app.post("/api/generate", async (req, res) => {
   const sessionId = typeof req.body?.session_id === "string" && req.body.session_id.length > 0 ? req.body.session_id : "";
   if (dbConfigured()) {
     try {
-      await getSupabase().from("generations").insert({
+      const { error: persistError } = await getSupabase().from("generations").insert({
         session_id: sessionId,
         interests: input.interests,
         skills: input.skills,
@@ -172,6 +172,8 @@ app.post("/api/generate", async (req, res) => {
         returned_count: ideas.length,
         discarded_count: discardedCount,
       });
+      // supabase-js resolves with { error } instead of throwing — log it, never fail the request.
+      if (persistError) console.log(`[generate] dataset persist failed: ${persistError.message}`);
     } catch (err) {
       console.log(`[generate] dataset persist skipped: ${err.message}`);
     }

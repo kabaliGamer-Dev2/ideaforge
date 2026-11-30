@@ -68,7 +68,7 @@ function providers(userGeminiKey?: string, prefer?: string): ProviderConfig[] {
   }
 
   // Order by user preference ("auto" keeps insertion order — groq first, zen last).
-  const rank = { zen: 0, gemini: 1, nvidia: 2, groq: 3 };
+  const rank: Record<string, number> = { zen: 0, gemini: 1, nvidia: 2, groq: 3 };
   const preferred = prefer === "zen" || prefer === "gemini" || prefer === "nvidia" ? prefer : null;
   if (preferred) {
     pool.sort((a, b) => {
