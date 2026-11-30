@@ -1,0 +1,266 @@
+/* ============================================================================
+   Base layer: reset, document defaults, browser surfaces, focus, layout
+   primitives, shell geometry and responsive grid. Rules only — tokens live in
+   src/index.css.
+   ============================================================================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light;
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: auto;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--surface-app);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  font-weight: var(--w-reg);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+p,
+ul,
+ol,
+blockquote,
+figure {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: var(--w-semi);
+  line-height: var(--lh-title);
+  overflow-wrap: anywhere;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: var(--forest);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.16em;
+  text-decoration-color: var(--soft-sage);
+}
+
+a:hover {
+  text-decoration-color: var(--forest);
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+::selection {
+  background: var(--pale-sage);
+  color: var(--forest);
+}
+
+body {
+  caret-color: var(--forest);
+}
+
+* {
+  scrollbar-color: var(--soft-sage) transparent;
+  scrollbar-width: thin;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--soft-sage);
+  border-radius: var(--r-dot);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* Focus is always visible, always forest, never clipped by a hidden overflow. */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: var(--ring-width) solid var(--ring);
+  outline-offset: var(--ring-offset);
+}
+
+.if-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Layout primitives ─────────────────────────────────────────────────── */
+
+.if-shell {
+  min-height: 100dvh;
+  background: var(--surface-app);
+}
+
+.if-main {
+  margin-left: var(--rail-w);
+  padding: var(--pad-page);
+  padding-bottom: var(--sp-9);
+}
+
+.if-view {
+  max-width: var(--content-max);
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.if-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--gap-grid);
+  min-width: 0;
+}
+
+.if-grid > * {
+  min-width: 0;
+}
+
+/* ── Shell geometry ────────────────────────────────────────────────────── */
+
+.if-skip {
+  position: fixed;
+  top: var(--sp-3);
+  left: var(--sp-3);
+  z-index: var(--z-skip);
+  transform: translateY(calc(-100% - var(--sp-5)));
+  background: var(--surface-sheet);
+  color: var(--forest);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-xs);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-support);
+  font-weight: var(--w-med);
+  text-decoration: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.if-skip:focus-visible {
+  transform: translateY(0);
+}
+
+.if-rail {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--rail-w);
+  z-index: var(--z-rail);
+  background: var(--surface-emphasis);
+  color: var(--ink-on-emphasis);
+  box-shadow: var(--shadow-rail);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.if-nav {
+  position: fixed;
+  inset: auto 0 0 0;
+  height: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  z-index: var(--z-nav);
+  background: var(--surface-emphasis);
+  color: var(--ink-on-emphasis);
+  display: none;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+@media (max-width: 1023.98px) {
+  .if-main {
+    margin-left: 0;
+    padding-bottom: calc(var(--nav-h) + var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* R1: keep focused controls clear of the sticky GenerateBar + bottom nav band
+     when the browser scrolls a focused element into view. */
+  :root:has(.if-generatebar) {
+    scroll-padding-bottom: calc(
+      var(--nav-h) + var(--genbar-h) + var(--sp-5) + env(safe-area-inset-bottom, 0px)
+    );
+  }
+
+  .if-rail {
+    display: none;
+  }
+
+  .if-nav {
+    display: grid;
+  }
+
+  .if-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767.98px) {
+  .if-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* ── Reduced motion: no choreography, no smooth scrolling ───────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

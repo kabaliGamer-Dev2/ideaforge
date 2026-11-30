@@ -1,5 +1,7 @@
-"use client";
-
+/**
+ * Session-scoped workspace identity. The only value that survives a reload;
+ * everything else is in-memory by design (documented in the Guide/Settings).
+ */
 const KEY = "ideaforge_session";
 
 export function getSessionId(): string {
@@ -13,5 +15,14 @@ export function getSessionId(): string {
     return id;
   } catch {
     return "";
+  }
+}
+
+export function clearSessionId(): void {
+  if (typeof window === "undefined") return;
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    /* storage unavailable — nothing to clear */
   }
 }

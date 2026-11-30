@@ -13,6 +13,12 @@ export default defineConfig({
     proxy: {
       "/api": "http://localhost:4000",
     },
+    watch: {
+      // The file-edit tool stages atomic writes in transient `<name>.tmpdir` folders
+      // inside the source tree. Windows locks those files briefly; watching them makes
+      // chokidar emit EBUSY and kills the dev server. They never contain source to serve.
+      ignored: ["**/*.tmpdir/**", "**/.*.tmpdir/**"],
+    },
   },
   build: {
     outDir: "dist",

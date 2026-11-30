@@ -42,3 +42,8 @@ next-env.d.ts
 
 # build output
 dist/
+
+# local design-review artifacts (screenshots, playwright traces)
+/.design-review/
+/config.json
+

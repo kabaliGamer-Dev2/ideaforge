@@ -1,0 +1,333 @@
+/* ============================================================================
+   Motion layer — owned by the Motion Engineer (Agent 4).
+
+   One authored language, from the tokens in src/index.css (02 §9):
+     1. ARRIVAL — the route fades in (--dur-base, opacity only). The view's one
+        primary sheet then lifts 8px while fading in (--dur-reveal, --ease-emphasis).
+        That sheet reveal is the product's single memorable motion anchor.
+     2. SIBLINGS — Ideas' three equal sheets never move (no "top pick" emphasis);
+        they fade in on --stagger-step, capped at --stagger-max-ms.
+     3. STATE — colour/border changes stay 140ms (components.css); press feedback
+        is a 1px travel on --dur-instant. No position animates on hover.
+     4. OVERLAYS — dialog (--dur-slow/--ease-emphasis, scale .98→1) and toast
+        (--dur-base, 6px rise) enter; focus and input are never gated.
+     5. LOADING — the existing functional loops continue (button spinner, 2px
+        loadbar) plus the 02 §10.5 two-step skeleton pulse: the only loops, and
+        they are functional, never decorative.
+
+   Everything renders at its final state without the animation (fill-mode: none):
+   content is never left at opacity: 0, and reduced motion removes the sequences
+   entirely. Nothing here animates layout, size, top/left, box-shadow or filter.
+   ============================================================================ */
+
+/* ═══ 1. Route arrival: view fade (--dur-base, opacity only) ════════════════ */
+
+@keyframes if-view-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.if-view {
+  animation: if-view-in var(--dur-base) var(--ease-out);
+}
+
+/* ═══ 2. The authored moment: primary-sheet reveal (8px lift, no layout) ════ */
+
+@keyframes if-sheet-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes if-sheet-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Exactly one of these matches per view. All are in-flow sheets or the Atelier
+   opening spread — none is sticky, fixed, or portaled. */
+.if-atelier__top,
+.if-projectheader,
+.if-workspace__preview,
+.if-documents__intro,
+.if-systemledger {
+  animation: if-sheet-reveal var(--dur-reveal) var(--ease-emphasis);
+}
+
+/* Sibling fade, never movement: the Documents handoff ledger arrives one step
+   after the preview sheet it belongs to. */
+.if-workspace__handoff {
+  animation: if-sheet-fade-in var(--dur-base) var(--ease-out) var(--stagger-step);
+}
+
+/* Ideas: three equal ledger sheets, so the entrance is opacity only and
+   staggered — the reveal's 8px lift is deliberately NOT used here, because it
+   would read as hierarchy ("top pick") the brief forbids. */
+.if-ideaboard > .if-ideasheet {
+  animation: if-sheet-fade-in var(--dur-base) var(--ease-out);
+}
+
+.if-ideaboard > .if-ideasheet:nth-child(2) {
+  animation-delay: var(--stagger-step);
+}
+
+.if-ideaboard > .if-ideasheet:nth-child(3) {
+  animation-delay: calc(var(--stagger-step) * 2);
+}
+
+.if-ideaboard > .if-ideasheet:nth-child(n + 4) {
+  animation-delay: var(--stagger-max-ms);
+}
+
+/* ═══ 3. Nav active indicator: it is a state mark, so it fades in (no move) ══ */
+
+@keyframes if-indicator-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.if-navitem--active::after {
+  animation: if-indicator-in var(--dur-fast) var(--ease-out);
+}
+
+/* ═══ 4. Press feedback: 1px travel on --dur-instant, release eases back ════ */
+
+/* Button already owns the :active translate in components.css; it only needed
+   the transform in its transition list so press/release are not instant snaps. */
+.if-btn {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
+}
+
+/* TechChip is a pressable toggle but had no press state; same 1px travel. */
+.if-techchip {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
+}
+
+.if-techchip:active {
+  transform: translateY(1px);
+}
+
+/* Controls whose "active" state was missing: same wash-active surface the rest
+   of the system already uses, so the press is visible without new colour. */
+.if-segmented__option:active:not(.if-segmented__option--selected) {
+  background: var(--wash-active);
+  color: var(--forest);
+}
+
+.if-docnav__item:active {
+  background: var(--wash-active);
+}
+
+@media (hover: hover) {
+  .if-navitem:active:not(.if-navitem--locked) {
+    background: var(--wash-on-emphasis-hover);
+  }
+}
+
+/* ═══ 5. Idea sheet hover / selected feedback (colour only, no movement) ════ */
+
+.if-ideasheet {
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .if-ideasheet:hover:not(.if-ideasheet--skeleton) {
+    background: var(--wash-hover);
+  }
+}
+
+/* Keyboard users get the same location cue when they are inside the sheet. */
+.if-ideasheet:focus-within:not(.if-ideasheet--skeleton) {
+  background: var(--wash-hover);
+}
+
+.if-ideasheet--selected {
+  background: var(--surface-selected);
+}
+
+/* ═══ 6. Document tab switching: preview fades on --dur-base ════════════════ */
+
+/* MarkdownView is keyed by the active document in DocumentWorkspace.tsx, so this
+   replays on each tab change without a route/scroll change. */
+.if-md {
+  animation: if-sheet-fade-in var(--dur-base) var(--ease-out);
+}
+
+/* ═══ 7. Atelier disclosure: Automatic → Customized sections fade in ════════ */
+
+/* Opacity only. The layout swap itself is instant (height/offset animation is
+   forbidden); the newly disclosed sections simply resolve into place. */
+.if-atelier__custom {
+  animation: if-sheet-fade-in var(--dur-base) var(--ease-out);
+}
+
+/* ═══ 8. Overlays: dialog, toast, tooltip dismiss ═══════════════════════════ */
+
+@keyframes if-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes if-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes if-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.if-dialog {
+  animation: if-dialog-in var(--dur-slow) var(--ease-emphasis);
+}
+
+.if-dialog-scrim {
+  animation: if-scrim-in var(--dur-base) var(--ease-out);
+}
+
+.if-toast {
+  animation: if-toast-in var(--dur-base) var(--ease-out);
+}
+
+/* Escape dismissal (wired in Tooltip.tsx) must beat the :hover/:focus-within
+   reveal rules, so it is one class more specific and lives here, last. */
+.if-tooltip.if-tooltip--dismissed .if-tooltip__bubble {
+  opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s;
+}
+
+/* ═══ 9. Loading: the only loops, all functional ═══════════════════════════ */
+
+/* Loading is not the disabled state (02 §10.1): the button keeps its forest
+   surface and warm-white text, stays non-interactive through [disabled] +
+   aria-busy, and reads as "working" rather than "unavailable". */
+.if-btn--primary[aria-busy="true"]:disabled {
+  background: var(--forest);
+  color: var(--ink-on-emphasis);
+  cursor: progress;
+}
+
+/* 02 §10.5 specifies the skeleton's two-step opacity pulse at 1600ms; it is the
+   one deliberate non-token duration in the system (loading feedback, not
+   decoration) and it is removed under reduced motion below. */
+@keyframes if-skeleton-pulse {
+  from {
+    opacity: 0.9;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.if-skeleton__line,
+.if-skelblock {
+  animation: if-skeleton-pulse 1600ms var(--ease-out) infinite alternate;
+}
+
+/* The 2px generate loadbar overlays the sticky bar's own top rule, so loading
+   changes no layout. The bar itself keeps the sticky positioning declared in
+   views.css (03 §8); this file must never re-position it. */
+.if-loadbar {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+}
+
+/* ═══ 10. Coarse-pointer hit areas (≥44px targets on touch) ═════════════════ */
+
+@media (pointer: coarse) {
+  .if-btn {
+    min-height: 44px;
+  }
+
+  .if-segmented__option {
+    min-height: 44px;
+  }
+
+  .if-docnav__item {
+    min-height: 44px;
+  }
+
+  .if-token {
+    min-height: 44px;
+  }
+
+  .if-techchip {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .if-handoff__summary {
+    min-height: 44px;
+  }
+
+  .if-skip {
+    min-height: 44px;
+  }
+}
+
+/* ═══ 11. Reduced motion: instant, final-state, still fully usable ══════════ */
+
+@media (prefers-reduced-motion: reduce) {
+  .if-view,
+  .if-atelier__top,
+  .if-atelier__custom,
+  .if-ideaboard > .if-ideasheet,
+  .if-projectheader,
+  .if-workspace__preview,
+  .if-workspace__handoff,
+  .if-documents__intro,
+  .if-systemledger,
+  .if-md,
+  .if-dialog,
+  .if-dialog-scrim,
+  .if-toast,
+  .if-navitem--active::after,
+  .if-skeleton__line,
+  .if-skelblock {
+    animation: none !important;
+  }
+
+  /* Entrance transforms are removed; the 1px press travel is motion too. */
+  .if-btn:active:not(:disabled),
+  .if-techchip:active {
+    transform: none;
+  }
+
+  .if-btn,
+  .if-techchip,
+  .if-ideasheet,
+  .if-segmented__option,
+  .if-docnav__item,
+  .if-navitem,
+  .if-skip {
+    transition: none !important;
+  }
+
+  /* The skip link must keep its off-screen transform (that is its hidden
+     state), but it now appears instantly on focus. */
+  .if-skip:focus-visible {
+    transform: translateY(0);
+  }
+}
