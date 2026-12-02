@@ -30,6 +30,7 @@ export default function GatedView({
           numeral="00"
           title={heading}
           body={body}
+          gated
           action={{ label: cta.label, onClick: () => onNavigate(cta.view) }}
         />
       </div>

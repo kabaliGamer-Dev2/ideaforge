@@ -197,10 +197,10 @@ export default function EngineControls({
         </div>
 
         <div className="if-switchfield">
+          <label className="if-range__label" htmlFor={thinkingId}>
+            Reasoning (thinking)
+          </label>
           <div className="if-switchrow">
-            <label className="if-range__label" htmlFor={thinkingId}>
-              Reasoning (thinking)
-            </label>
             <label className="if-switch" htmlFor={thinkingId}>
               <input
                 id={thinkingId}

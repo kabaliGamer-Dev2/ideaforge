@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 
 /**
- * The shared view frame: metadata plate in the margin column, the view's single
- * h1 (`#view-title`, focused on route change), optional lead, optional status.
- * The plate sits beside the title on desktop and below it on small screens —
- * it is never an eyebrow above the heading.
+ * The shared view frame: the view's single h1, the filing meta plate, optional
+ * lead, optional actions. DOM order is the reading order required at every
+ * width: h1 → meta → lead → actions. Desktop places the meta in the margin
+ * column beside the h1 via CSS grid (it is never an eyebrow above the title).
  */
 export default function ViewHeader({
   meta,
@@ -20,13 +20,13 @@ export default function ViewHeader({
   return (
     <header className="if-header">
       <div className="if-grid if-header__grid">
-        <p className="if-header__meta">{meta}</p>
         <div className="if-header__content">
           <h1 className="if-header__title" id="view-title" tabIndex={-1}>
             {title}
           </h1>
-          {lead ? <p className="if-header__lead">{lead}</p> : null}
         </div>
+        <p className="if-header__meta">{meta}</p>
+        {lead ? <p className="if-header__lead">{lead}</p> : null}
         {actions ? <div className="if-header__actions">{actions}</div> : null}
       </div>
     </header>

@@ -11,15 +11,18 @@ export default function EmptyState({
   title,
   body,
   action,
+  gated = false,
 }: {
   numeral?: string;
   title: string;
   body: ReactNode;
   action?: { label: string; onClick: () => void };
+  /** Attach the numeral as a filing tab to the preceding header rule. */
+  gated?: boolean;
 }) {
   return (
-    <section className="if-empty">
-      <div className="if-empty__rule" aria-hidden="true" />
+    <section className={`if-empty${gated ? " if-empty--gated" : ""}`}>
+      {gated ? null : <div className="if-empty__rule" aria-hidden="true" />}
       <div className="if-empty__grid">
         <span className="if-empty__numeral" aria-hidden="true">
           {numeral}

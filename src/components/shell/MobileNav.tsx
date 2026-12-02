@@ -40,18 +40,20 @@ export default function MobileNav({
               if (!locked) onNavigate(route.id);
             }}
           >
-            <Icon size={20} strokeWidth={1.75} aria-hidden="true" className="if-navitem__icon" />
+            <span className="if-navitem__iconrow">
+              <Icon size={20} strokeWidth={1.75} aria-hidden="true" className="if-navitem__icon" />
+              {locked ? (
+                <Lock
+                  size={12}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                  className="if-navitem__lock"
+                />
+              ) : null}
+            </span>
             <span className="if-navitem__label" aria-hidden="true">
               {route.shortLabel}
             </span>
-            {locked ? (
-              <Lock
-                size={12}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="if-navitem__lock"
-              />
-            ) : null}
             {locked && !gate.allowed ? (
               <span className="if-sr-only" id={reasonId}>
                 {gate.reason}

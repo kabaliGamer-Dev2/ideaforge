@@ -48,6 +48,31 @@ function SectionShell({
   );
 }
 
+function SystemLedgerCard() {
+  return (
+    <Sheet paperStack className="if-systemledger">
+      <p className="if-systemledger__plate">System ledger</p>
+      <dl className="if-systemledger__rows">
+        <div className="if-systemledger__row">
+          <dt>Provider</dt>
+          <dd>NVIDIA only</dd>
+        </div>
+        <div className="if-systemledger__row">
+          <dt>Workspace</dt>
+          <dd>sessionStorage</dd>
+        </div>
+        <div className="if-systemledger__row">
+          <dt>Saved key</dt>
+          <dd>localStorage · until Forget</dd>
+        </div>
+      </dl>
+      <p className="if-systemledger__foot">
+        Live health detail is in §03 above; the interface never claims more is saved than this.
+      </p>
+    </Sheet>
+  );
+}
+
 function SpecRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="if-spec__row">
@@ -142,6 +167,10 @@ export default function SettingsView({
               URL, sessionStorage or this ledger; Forget removes it from this browser.
             </Notice>
           </SectionShell>
+
+          <aside className="if-settings__ledger if-settings__ledger--mobile" aria-label="System ledger">
+            <SystemLedgerCard />
+          </aside>
 
           <SectionShell id="if-settings-session" numeral="02" title="Session">
             <div className="if-session">
@@ -260,27 +289,8 @@ export default function SettingsView({
           </SectionShell>
         </div>
 
-        <aside className="if-settings__ledger">
-          <Sheet paperStack className="if-systemledger">
-            <p className="if-systemledger__plate">System ledger</p>
-            <dl className="if-systemledger__rows">
-              <div className="if-systemledger__row">
-                <dt>Provider</dt>
-                <dd>NVIDIA only</dd>
-              </div>
-              <div className="if-systemledger__row">
-                <dt>Workspace</dt>
-                <dd>sessionStorage</dd>
-              </div>
-              <div className="if-systemledger__row">
-                <dt>Saved key</dt>
-                <dd>localStorage · until Forget</dd>
-              </div>
-            </dl>
-            <p className="if-systemledger__foot">
-              Live health detail is in §03 above; the interface never claims more is saved than this.
-            </p>
-          </Sheet>
+        <aside className="if-settings__ledger if-settings__ledger--desktop" aria-label="System ledger">
+          <SystemLedgerCard />
         </aside>
       </div>
 

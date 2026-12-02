@@ -10,6 +10,7 @@
     "build": "vite build",
     "start": "node server/index.mjs",
     "check": "node scripts/check-logic.mjs",
+    "test:layout": "node scripts/layout-audit.mjs",
     "test:frontend": "node scripts/frontend-test.mjs"
   },
   "dependencies": {

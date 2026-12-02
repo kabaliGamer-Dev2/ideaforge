@@ -91,8 +91,11 @@ export default function IdeaSheet({
         </span>
         <span className="if-genre__genrename">{GENRE_NAME[genre]}</span>
         <span className="if-genre__captionright">
-          {placed ? <span className="if-plate if-genre__placed">PLACEMARKED</span> : null}
-          {idea.fit ? <span className="if-genre__fit">Fit · {bandLabel(idea.fit.band)}</span> : null}
+          {placed ? (
+            <span className="if-plate if-genre__placed">PLACEMARKED</span>
+          ) : idea.fit ? (
+            <span className="if-genre__fit">Fit · {bandLabel(idea.fit.band)}</span>
+          ) : null}
         </span>
       </div>
 
@@ -180,7 +183,7 @@ export default function IdeaSheet({
           </div>
           <div className="if-genre__buildaside">
             <div className="if-genre__checklist">
-              <p className="if-signals__label">Definition of done</p>
+              <p className="if-signals__label">What ships</p>
               <ul className="if-genre__checks">
                 {idea.features.slice(0, 6).map((feature, index) => (
                   <li key={`${index}-${feature}`}>{feature}</li>

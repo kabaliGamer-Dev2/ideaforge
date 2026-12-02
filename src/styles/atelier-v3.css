@@ -1978,3 +1978,283 @@
     min-height: 104px;
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Position/layout correction pass — header order, captions, documents,
+   gated empty state, opaque bar, settings ledger, nav locks, engine rhythm.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. ViewHeader — DOM reading order is h1 → meta → lead → actions. */
+.if-header__content {
+  grid-column: 4 / 10;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.if-header__meta {
+  grid-column: 1 / 4;
+  grid-row: 1;
+  margin-top: 0;
+}
+
+.if-header__lead {
+  grid-column: 4 / 10;
+  grid-row: 2;
+  margin-top: var(--sp-3);
+}
+
+.if-header__actions {
+  grid-column: 10 / 13;
+  grid-row: 1;
+}
+
+@media (max-width: 1023.98px) {
+  .if-header__content {
+    grid-column: 3 / 9;
+    grid-row: 1;
+  }
+
+  .if-header__meta {
+    grid-column: 1 / 3;
+    grid-row: 1;
+    margin-top: 0;
+  }
+
+  .if-header__lead {
+    grid-column: 3 / 9;
+    grid-row: 2;
+    margin-top: var(--sp-3);
+  }
+
+  .if-header__actions {
+    grid-column: 3 / 9;
+    grid-row: 3;
+    margin-top: var(--sp-3);
+  }
+}
+
+@media (max-width: 767.98px) {
+  .if-header__content {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .if-header__meta {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-top: var(--sp-3);
+  }
+
+  .if-header__lead {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    margin-top: var(--sp-2);
+  }
+
+  .if-header__actions {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    margin-top: var(--sp-3);
+    justify-self: start;
+  }
+}
+
+/* 5. Gated empty state: the numeral is a filing tab on the header rule. */
+.if-gated {
+  position: relative;
+  margin-top: 0;
+}
+
+.if-gated .if-empty {
+  padding-block: 0;
+}
+
+.if-gated .if-empty__grid {
+  margin-top: 0;
+  padding-top: var(--sp-6);
+}
+
+.if-gated .if-empty__numeral {
+  position: absolute;
+  top: -10px;
+  left: 0;
+  z-index: 1;
+  padding: 3px 6px;
+  border-radius: 1px;
+  background: var(--forest);
+  color: var(--ink-on-emphasis);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* 2. Genre caption: placed shows PLACEMARKED instead of Fit; one-line left. */
+.if-genre__caption {
+  flex-wrap: nowrap;
+}
+
+.if-genre__genrename {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.if-genre__captionright {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 3–4. Documents mobile: queue first, context rail second, wrapped preview actions. */
+@media (max-width: 767.98px) {
+  .if-dispatch {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .if-docqueue {
+    order: 1;
+  }
+
+  .if-contextrail {
+    order: 2;
+    width: 100%;
+  }
+
+  .if-docpreview__actions {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .if-docpreview__actions .if-btn {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .if-docpreview__actions .if-btn--primary {
+    flex-basis: 100%;
+  }
+
+  .if-docpreview__actions .if-btn__label {
+    white-space: normal;
+  }
+}
+
+/* 6. Sticky GenerateBar is fully opaque; shadow/border unchanged. */
+.if-generatebar {
+  background: var(--warm-white);
+}
+
+/* 7. Settings system ledger after §01 on mobile; desktop rail unchanged. */
+.if-settings__ledger--mobile {
+  display: none;
+}
+
+@media (max-width: 767.98px) {
+  .if-settings__ledger--desktop {
+    display: none;
+  }
+
+  .if-settings__ledger--mobile {
+    display: block;
+    margin: var(--sp-4) 0 0;
+  }
+}
+
+/* 8. Nav locks are part of the icon row, never floating over the label. */
+.if-navitem__iconrow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.if-navitem__lock {
+  position: static;
+  flex: none;
+  color: var(--ink-muted-on-emphasis);
+}
+
+.if-rail .if-navitem__iconrow {
+  width: 100%;
+  justify-content: flex-end;
+  padding-right: 10px;
+}
+
+.if-navitem--bottom .if-navitem__iconrow {
+  width: auto;
+  justify-content: center;
+  padding-right: 0;
+}
+
+/* 10. Engine plate: shared label/value/note rows across all four cells. */
+.if-engineplate {
+  grid-template-rows: auto auto auto;
+  align-items: stretch;
+}
+
+.if-engineplate__tile {
+  grid-row: 1 / -1;
+}
+
+.if-engineplate__cell {
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  align-content: stretch;
+}
+
+/* 11. Parameters second row: label/control/note share one rhythm on both sides. */
+.if-enginecontrols__row .if-stepper,
+.if-enginecontrols__row .if-switchfield {
+  display: grid;
+  grid-template-rows: auto 44px auto;
+  gap: var(--sp-2);
+  align-content: start;
+}
+
+.if-enginecontrols__row .if-stepper__control,
+.if-enginecontrols__row .if-switchrow {
+  min-height: 44px;
+  align-content: center;
+}
+
+.if-enginecontrols__row .if-range__explain {
+  margin: 0;
+}
+
+/* 12. Documents desktop request bar: button and progress share the row centre. */
+.if-docqueue__bar {
+  align-items: center;
+}
+
+.if-docqueue__actions {
+  display: flex;
+  align-items: center;
+}
+
+.if-docqueue__progress {
+  line-height: 1.2;
+}
+
+/* Parameters: both columns place label / control / hint on the same rows. */
+.if-enginecontrols__row .if-stepper > .if-range__label,
+.if-enginecontrols__row .if-switchfield .if-range__label {
+  grid-row: 1;
+}
+
+.if-enginecontrols__row .if-stepper > .if-stepper__control,
+.if-enginecontrols__row .if-switchfield > .if-switchrow {
+  grid-row: 2;
+}
+
+.if-enginecontrols__row .if-stepper > .if-range__explain,
+.if-enginecontrols__row .if-switchfield > .if-range__explain {
+  grid-row: 3;
+}
+
+.if-rail .if-navitem__iconrow {
+  padding-right: 6px;
+}
