@@ -2,27 +2,29 @@ import type {
   ClientIdea,
   Difficulty,
   MentorIntent,
-  ProjectFiles,
   ResearchDossier,
 } from "@/lib/types";
 import { DEFAULT_ENGINE_PARAMS, NVIDIA_DEFAULT_MODEL, type NvidiaModelSpec } from "@/lib/models";
 import { readStoredKey, type StoredNvidiaKey } from "@/lib/nvidia";
+import { DOC_PLAN, SIBLING_DOC_CONTEXT_LIMIT, type DocKey, type DocSpec } from "@/lib/docs";
 
 export type ViewId = "atelier" | "ideas" | "project" | "documents" | "guide" | "settings";
-export type GenMode = "automatic" | "customized";
 export type Source = "llm" | "fallback";
 
 export interface Profile {
-  mode: GenMode;
   interests: string[];
+  /** Explicitly chosen tools from the derived catalogue (languages/layers add more). */
   skills: string[];
+  /** Atelier v3 material: languages the project is built with. */
+  languages: string[];
+  /** Atelier v3 structure: full-stack layers, ordered. */
+  layers: string[];
   difficulty: Difficulty;
   duration_weeks: number;
-  /** Free-text brief passed verbatim into the advisor prompt (max 1,000 chars). */
+  /** Project description, passed verbatim into every prompt (max 1,000 chars). */
   notes: string;
 }
 
-/** The engine contract the user configures; part of the generation snapshot. */
 export interface EngineSettings {
   model: string;
   temperature: number;
@@ -31,7 +33,6 @@ export interface EngineSettings {
   enable_thinking: boolean;
 }
 
-/** What actually answered, as reported by the server (`engine` in every response). */
 export interface EngineReceipt {
   provider: string | null;
   model: string | null;
@@ -59,9 +60,10 @@ export const DEFAULT_ENGINE: EngineSettings = {
 };
 
 export const DEFAULT_PROFILE: Profile = {
-  mode: "automatic",
   interests: [],
   skills: [],
+  languages: [],
+  layers: [],
   difficulty: "medium",
   duration_weeks: 12,
   notes: "",
@@ -80,11 +82,8 @@ export interface GeneratedResult {
   requestedCount: number;
   returnedCount: number;
   discardedCount: number;
-  /** Immutable profile snapshot used for this generation (research/files/handoff). */
   profile: Profile;
-  /** Immutable engine snapshot used for this generation. */
   engine: EngineSettings;
-  /** Server's receipt for what actually answered. */
   receipt: EngineReceipt;
 }
 
@@ -93,6 +92,90 @@ export type GenerationState =
   | { status: "loading"; previous: GeneratedResult | null }
   | { status: "ready"; data: GeneratedResult }
   | { status: "error"; message: string; code: number; retryable: boolean };
+
+/* ═══ Streaming generation (Ideas owns the workspace; App owns the stream) ═══ */
+
+export type StreamStage = "profile" | "engine" | "stream" | "guard" | "rank";
+export type PhaseStatus = "waiting" | "running" | "done" | "error";
+export type SlotState = "waiting" | "composing" | "ready" | "failed";
+export const STREAM_STAGES: StreamStage[] = ["profile", "engine", "stream", "guard", "rank"];
+
+export interface StreamState {
+  status: "idle" | "streaming" | "done" | "cancelled" | "error";
+  phases: Record<StreamStage, PhaseStatus>;
+  phaseLabels: string[];
+  reasoning: string;
+  reasoningChars: number;
+  contentChars: number;
+  slots: [SlotState, SlotState, SlotState];
+  fallback: boolean;
+  error: { message: string; code: number } | null;
+  startedAt: number | null;
+}
+
+export function initialStream(): StreamState {
+  return {
+    status: "idle",
+    phases: { profile: "waiting", engine: "waiting", stream: "waiting", guard: "waiting", rank: "waiting" },
+    phaseLabels: [],
+    reasoning: "",
+    reasoningChars: 0,
+    contentChars: 0,
+    slots: ["waiting", "waiting", "waiting"],
+    fallback: false,
+    error: null,
+    startedAt: null,
+  };
+}
+
+/* ═══ Documents: five separate requests, five honest states ═══ */
+
+export interface DocEntry {
+  status: "idle" | "queued" | "generating" | "done" | "failed";
+  content: string | null;
+  source: Source | null;
+  provider: string | null;
+  error: string | null;
+  chars: number;
+  elapsedMs: number | null;
+  stale: boolean;
+  /** Earlier documents carried in this request's `context.docs`. */
+  carriedFiles: string[];
+}
+
+export interface DocsState {
+  plan: DocSpec[];
+  planStatus: "idle" | "loading" | "ready" | "error";
+  planError: string | null;
+  siblingLimit: number;
+  entries: Record<DocKey, DocEntry>;
+  activeKey: DocKey | null;
+}
+
+export function emptyDocEntry(): DocEntry {
+  return {
+    status: "idle",
+    content: null,
+    source: null,
+    provider: null,
+    error: null,
+    chars: 0,
+    elapsedMs: null,
+    stale: false,
+    carriedFiles: [],
+  };
+}
+
+export function initialDocs(): DocsState {
+  return {
+    plan: DOC_PLAN as DocSpec[],
+    planStatus: "idle",
+    planError: null,
+    siblingLimit: SIBLING_DOC_CONTEXT_LIMIT,
+    entries: Object.fromEntries(DOC_PLAN.map((spec) => [spec.key, emptyDocEntry()])) as Record<DocKey, DocEntry>,
+    activeKey: null,
+  };
+}
 
 export type SaveState =
   | { status: "idle" }
@@ -109,19 +192,6 @@ export type ResearchState =
       dossier: ResearchDossier;
       source: Source;
       provider: string | null;
-    }
-  | { status: "error"; ideaId: string; message: string };
-
-export type FilesState =
-  | { status: "idle" }
-  | { status: "loading"; ideaId: string }
-  | {
-      status: "ready";
-      ideaId: string;
-      files: ProjectFiles;
-      source: Source;
-      provider: string | null;
-      generatedAt: number;
     }
   | { status: "error"; ideaId: string; message: string };
 
@@ -148,15 +218,15 @@ export interface ToastState {
 export interface WorkspaceState {
   profile: Profile;
   engine: EngineSettings;
-  /** The explicitly saved browser key (memory mirror of localStorage). */
   key: StoredNvidiaKey | null;
   models: Async<ModelCatalogue>;
   generation: GenerationState;
   generationError: { message: string; code: number; retryable: boolean } | null;
+  stream: StreamState;
   selectedIdeaId: string | null;
   save: SaveState;
   research: ResearchState;
-  files: FilesState;
+  docs: DocsState;
   mentor: MentorState;
   toast: ToastState | null;
 }
@@ -168,20 +238,20 @@ export interface Gates {
   mentor: boolean;
 }
 
-/** Read once at start: the only persisted key is the one the visitor explicitly saved. */
 const storedKeyAtStart = readStoredKey();
 
 export const initialWorkspace: WorkspaceState = {
-  profile: { ...DEFAULT_PROFILE, interests: [], skills: [] },
+  profile: { ...DEFAULT_PROFILE },
   engine: { ...DEFAULT_ENGINE },
   key: storedKeyAtStart,
   models: { status: "idle" },
   generation: { status: "idle" },
   generationError: null,
+  stream: initialStream(),
   selectedIdeaId: null,
   save: { status: "idle" },
   research: { status: "idle" },
-  files: { status: "idle" },
+  docs: initialDocs(),
   mentor: { turns: [], pending: false, error: null },
   toast: null,
 };
@@ -192,12 +262,14 @@ export function selectedIdeaOf(state: WorkspaceState): ClientIdea | null {
   return state.generation.data.ideas.find((idea) => idea.id === state.selectedIdeaId) ?? null;
 }
 
-/** Automatic mode is interests-only by contract: medium difficulty, 12 weeks, no skills. */
-export function effectiveProfile(profile: Profile): Profile {
-  if (profile.mode === "automatic") {
-    return { ...profile, skills: [], difficulty: "medium", duration_weeks: 12 };
-  }
-  return profile;
+export function generationProfileOf(state: WorkspaceState): Profile | null {
+  if (state.generation.status === "ready") return state.generation.data.profile;
+  return null;
+}
+
+export function generationEngineOf(state: WorkspaceState): EngineSettings | null {
+  if (state.generation.status === "ready") return state.generation.data.engine;
+  return null;
 }
 
 function sameList(a: string[], b: string[]): boolean {
@@ -212,6 +284,8 @@ export function profilesEqual(a: Profile, b: Profile): boolean {
     a.duration_weeks === b.duration_weeks &&
     sameList(a.interests, b.interests) &&
     sameList(a.skills, b.skills) &&
+    sameList(a.languages, b.languages) &&
+    sameList(a.layers, b.layers) &&
     (a.notes ?? "").trim() === (b.notes ?? "").trim()
   );
 }
@@ -226,29 +300,10 @@ export function enginesEqual(a: EngineSettings, b: EngineSettings): boolean {
   );
 }
 
-/** The immutable profile snapshot attached to the current generation, if any. */
-export function generationProfileOf(state: WorkspaceState): Profile | null {
-  if (state.generation.status === "ready") return state.generation.data.profile;
-  if (state.generation.status === "loading" && state.generation.previous) {
-    return state.generation.previous.profile;
-  }
-  return null;
-}
-
-/** The immutable engine snapshot attached to the current generation, if any. */
-export function generationEngineOf(state: WorkspaceState): EngineSettings | null {
-  if (state.generation.status === "ready") return state.generation.data.engine;
-  if (state.generation.status === "loading" && state.generation.previous) {
-    return state.generation.previous.engine;
-  }
-  return null;
-}
-
-/** True when the brief or the engine contract has been edited since the sheets. */
 export function isGenerationStale(state: WorkspaceState): boolean {
   if (state.generation.status !== "ready") return false;
   return (
-    !profilesEqual(effectiveProfile(state.profile), state.generation.data.profile) ||
+    !profilesEqual(state.profile, state.generation.data.profile) ||
     !enginesEqual(state.engine, state.generation.data.engine)
   );
 }
@@ -256,14 +311,13 @@ export function isGenerationStale(state: WorkspaceState): boolean {
 export function gatesFor(state: WorkspaceState): Gates {
   const generationReady =
     state.generation.status === "ready" && state.generation.data.ideas.length > 0;
-  // Ideas is reachable while a generation is composing so its skeleton state can
-  // render (03 §4.2); Project/Documents still require a completed generation.
-  const ideas = generationReady || state.generation.status === "loading";
-  const idea = selectedIdeaOf(state);
-  const project = generationReady && idea !== null;
-  const saveReady = state.save.status === "ready" && idea !== null && state.save.clientId === idea.id;
-  const documents = project && state.files.status === "ready" && idea !== null && state.files.ideaId === idea.id;
-  return { ideas, project, documents, mentor: saveReady };
+  const streaming = state.stream.status === "streaming";
+  const streamFailed = state.stream.status === "error" || state.stream.status === "cancelled";
+  const ideas = generationReady || streaming || streamFailed;
+  const project = generationReady && selectedIdeaOf(state) !== null;
+  const saveReady =
+    state.save.status === "ready" && selectedIdeaOf(state) !== null && state.save.clientId === state.selectedIdeaId;
+  return { ideas, project, documents: project, mentor: saveReady };
 }
 
 let toastSeq = 0;
@@ -280,9 +334,14 @@ export type WorkspaceAction =
   | { type: "models/load" }
   | { type: "models/success"; catalogue: ModelCatalogue }
   | { type: "models/error"; message: string; code: number; retryable: boolean }
-  | { type: "generate/start" }
-  | { type: "generate/success"; result: GeneratedResult }
-  | { type: "generate/error"; message: string; code: number; retryable: boolean }
+  | { type: "stream/start" }
+  | { type: "stream/phase"; stage: string; label: string }
+  | { type: "stream/reasoning"; text: string }
+  | { type: "stream/content"; text: string }
+  | { type: "stream/slot"; index: 0 | 1 | 2; state: "waiting" | "composing" | "ready" }
+  | { type: "stream/done"; result: GeneratedResult }
+  | { type: "stream/error"; message: string; code: number }
+  | { type: "stream/cancel" }
   | { type: "idea/select"; id: string }
   | { type: "save/start"; clientId: string }
   | { type: "save/success"; dbId: string; clientId: string }
@@ -296,21 +355,35 @@ export type WorkspaceAction =
       provider: string | null;
     }
   | { type: "research/error"; ideaId: string; message: string }
-  | { type: "files/start"; ideaId: string }
+  | { type: "docs/plan/loading" }
+  | { type: "docs/plan/success"; plan: DocSpec[]; siblingLimit: number }
+  | { type: "docs/plan/error"; message: string }
+  | { type: "docs/reset" }
+  | { type: "docs/select"; key: DocKey }
+  | { type: "docs/start"; key: DocKey; carriedFiles: string[] }
   | {
-      type: "files/success";
-      ideaId: string;
-      files: ProjectFiles;
+      type: "docs/success";
+      key: DocKey;
+      content: string;
       source: Source;
       provider: string | null;
+      chars: number;
+      elapsedMs: number | null;
     }
-  | { type: "files/error"; ideaId: string; message: string }
+  | { type: "docs/error"; key: DocKey; message: string; elapsedMs: number | null }
+  | { type: "docs/stale-all" }
   | { type: "mentor/start"; message: string }
   | { type: "mentor/success"; reply: string; source: Source; intent: MentorIntent }
   | { type: "mentor/error"; message: string }
   | { type: "toast/show"; message: string; tone: ToastState["tone"] }
   | { type: "toast/clear"; id: number }
   | { type: "workspace/reset" };
+
+function laterKeys(plan: DocSpec[], key: DocKey): Set<DocKey> {
+  const index = plan.findIndex((spec) => spec.key === key);
+  if (index < 0) return new Set();
+  return new Set(plan.slice(index + 1).map((spec) => spec.key));
+}
 
 export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   switch (action.type) {
@@ -335,25 +408,82 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "models/error":
       return {
         ...state,
-        models: {
-          status: "error",
-          message: action.message,
-          code: action.code,
-          retryable: action.retryable,
-        },
+        models: { status: "error", message: action.message, code: action.code, retryable: action.retryable },
       };
 
-    case "generate/start":
+    case "stream/start":
       return {
         ...state,
-        generationError: null,
+        stream: { ...initialStream(), status: "streaming", startedAt: Date.now(), phases: { ...initialStream().phases } },
         generation: {
           status: "loading",
           previous: state.generation.status === "ready" ? state.generation.data : null,
         },
+        generationError: null,
       };
 
-    case "generate/success":
+    case "stream/phase": {
+      const stage = action.stage as StreamStage | "fallback";
+      const phases = { ...state.stream.phases };
+      if (stage === "fallback") {
+        phases.stream = "done";
+        phases.guard = "done";
+      } else if (STREAM_STAGES.includes(stage as StreamStage)) {
+        const known = stage as StreamStage;
+        // Everything before the new stage is done; the new stage runs.
+        for (const candidate of STREAM_STAGES) {
+          if (candidate === known) break;
+          if (phases[candidate] !== "error") phases[candidate] = "done";
+        }
+        if (phases[known] !== "done") phases[known] = "running";
+      }
+      return {
+        ...state,
+        stream: {
+          ...state.stream,
+          phases,
+          fallback: state.stream.fallback || stage === "fallback",
+          phaseLabels: action.label ? [...state.stream.phaseLabels, action.label] : state.stream.phaseLabels,
+        },
+      };
+    }
+
+    case "stream/reasoning": {
+      const reasoning = state.stream.reasoning + action.text;
+      return {
+        ...state,
+        stream: {
+          ...state.stream,
+          reasoning,
+          reasoningChars: reasoning.length,
+        },
+      };
+    }
+
+    case "stream/content":
+      return {
+        ...state,
+        stream: { ...state.stream, contentChars: state.stream.contentChars + action.text.length },
+      };
+
+    case "stream/slot": {
+      const slots = [...state.stream.slots] as StreamState["slots"];
+      slots[action.index] = action.state;
+      return { ...state, stream: { ...state.stream, slots } };
+    }
+
+    case "stream/done": {
+      const returned = action.result.returnedCount;
+      const slots: StreamState["slots"] = [0, 1, 2].map((index) =>
+        index < returned ? "ready" : "failed",
+      ) as StreamState["slots"];
+      const phases: Record<StreamStage, PhaseStatus> = {
+        profile: "done",
+        engine: "done",
+        stream: "done",
+        guard: "done",
+        rank: "done",
+      };
       return {
         ...state,
         generation: { status: "ready", data: action.result },
@@ -361,37 +491,59 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         selectedIdeaId: null,
         save: { status: "idle" },
         research: { status: "idle" },
-        files: { status: "idle" },
+        docs: initialDocs(),
         mentor: { turns: [], pending: false, error: null },
+        stream: {
+          ...state.stream,
+          status: "done",
+          phases,
+          slots,
+          fallback: action.result.source === "fallback",
+        },
       };
+    }
 
-    case "generate/error": {
+    case "stream/error": {
       const previous = state.generation.status === "loading" ? state.generation.previous : null;
       return {
         ...state,
         generation: previous
           ? { status: "ready", data: previous }
-          : {
-              status: "error",
-              message: action.message,
-              code: action.code,
-              retryable: action.retryable,
-            },
-        generationError: { message: action.message, code: action.code, retryable: action.retryable },
+          : { status: "error", message: action.message, code: action.code, retryable: true },
+        generationError: { message: action.message, code: action.code, retryable: true },
+        stream: {
+          ...state.stream,
+          status: "error",
+          slots: ["failed", "failed", "failed"],
+          error: { message: action.message, code: action.code },
+        },
       };
     }
 
-    case "idea/select": {
+    case "stream/cancel":
+      return {
+        ...state,
+        generation:
+          state.generation.status === "loading" && state.generation.previous
+            ? { status: "ready", data: state.generation.previous }
+            : { status: "idle" },
+        stream: {
+          ...initialStream(),
+          status: "cancelled",
+          error: { message: "Generation cancelled — nothing was saved.", code: 0 },
+        },
+      };
+
+    case "idea/select":
       if (state.selectedIdeaId === action.id) return state;
       return {
         ...state,
         selectedIdeaId: action.id,
         save: { status: "idle" },
         research: { status: "idle" },
-        files: { status: "idle" },
+        docs: initialDocs(),
         mentor: { turns: [], pending: false, error: null },
       };
-    }
 
     case "save/start":
       return { ...state, save: { status: "loading", clientId: action.clientId } };
@@ -401,10 +553,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...state, save: { status: "ready", clientId: action.clientId, dbId: action.dbId } };
 
     case "save/error":
-      return {
-        ...state,
-        save: { status: "error", clientId: action.clientId, message: action.message },
-      };
+      return { ...state, save: { status: "error", clientId: action.clientId, message: action.message } };
 
     case "research/start":
       return { ...state, research: { status: "loading", ideaId: action.ideaId } };
@@ -420,32 +569,128 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
           source: action.source,
           provider: action.provider,
         },
+        docs: {
+          ...state.docs,
+          entries: Object.fromEntries(
+            Object.entries(state.docs.entries).map(([key, entry]) => [
+              key,
+              entry.status === "done" ? { ...entry, stale: true } : entry,
+            ]),
+          ) as Record<DocKey, DocEntry>,
+        },
       };
 
     case "research/error":
       if (state.selectedIdeaId !== action.ideaId) return state;
       return { ...state, research: { status: "error", ideaId: action.ideaId, message: action.message } };
 
-    case "files/start":
-      return { ...state, files: { status: "loading", ideaId: action.ideaId } };
+    case "docs/plan/loading":
+      return { ...state, docs: { ...state.docs, planStatus: "loading", planError: null } };
 
-    case "files/success":
-      if (state.selectedIdeaId !== action.ideaId) return state;
+    case "docs/plan/success":
       return {
         ...state,
-        files: {
-          status: "ready",
-          ideaId: action.ideaId,
-          files: action.files,
-          source: action.source,
-          provider: action.provider,
-          generatedAt: Date.now(),
+        docs: {
+          ...state.docs,
+          plan: action.plan,
+          planStatus: "ready",
+          planError: null,
+          siblingLimit: action.siblingLimit,
+          entries: Object.fromEntries(
+            action.plan.map((spec) => [spec.key, state.docs.entries[spec.key] ?? emptyDocEntry()]),
+          ) as Record<DocKey, DocEntry>,
         },
       };
 
-    case "files/error":
-      if (state.selectedIdeaId !== action.ideaId) return state;
-      return { ...state, files: { status: "error", ideaId: action.ideaId, message: action.message } };
+    case "docs/plan/error":
+      return { ...state, docs: { ...state.docs, planStatus: "error", planError: action.message } };
+
+    case "docs/reset":
+      return { ...state, docs: { ...initialDocs(), plan: state.docs.plan, planStatus: state.docs.planStatus, siblingLimit: state.docs.siblingLimit } };
+
+    case "docs/select":
+      return { ...state, docs: { ...state.docs, activeKey: action.key } };
+
+    case "docs/start":
+      return {
+        ...state,
+        docs: {
+          ...state.docs,
+          activeKey: action.key,
+          entries: {
+            ...state.docs.entries,
+            [action.key]: {
+              ...state.docs.entries[action.key],
+              status: "generating",
+              error: null,
+              carriedFiles: action.carriedFiles,
+            },
+          },
+        },
+      };
+
+    case "docs/success": {
+      const later = laterKeys(state.docs.plan, action.key);
+      const entries = Object.fromEntries(
+        Object.entries(state.docs.entries).map(([key, entry]) => {
+          if (key === action.key) {
+            return [
+              key,
+              {
+                ...entry,
+                status: "done",
+                content: action.content,
+                source: action.source,
+                provider: action.provider,
+                error: null,
+                chars: action.chars,
+                elapsedMs: action.elapsedMs,
+                stale: false,
+              },
+            ];
+          }
+          if (later.has(key as DocKey) && entry.status === "done") {
+            return [key, { ...entry, stale: true }];
+          }
+          return [key, entry];
+        }),
+      ) as Record<DocKey, DocEntry>;
+      return { ...state, docs: { ...state.docs, entries } };
+    }
+
+    case "docs/error": {
+      const entry = state.docs.entries[action.key];
+      return {
+        ...state,
+        docs: {
+          ...state.docs,
+          entries: {
+            ...state.docs.entries,
+            [action.key]: {
+              ...entry,
+              status: "failed",
+              error: action.message,
+              elapsedMs: action.elapsedMs,
+              stale: entry.content !== null ? true : entry.stale,
+            },
+          },
+        },
+      };
+    }
+
+    case "docs/stale-all":
+      return {
+        ...state,
+        docs: {
+          ...state.docs,
+          entries: Object.fromEntries(
+            Object.entries(state.docs.entries).map(([key, entry]) => [
+              key,
+              entry.status === "done" ? { ...entry, stale: true } : entry,
+            ]),
+          ) as Record<DocKey, DocEntry>,
+        },
+      };
 
     case "mentor/start": {
       const trimmed = action.message.trim();
@@ -453,26 +698,17 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const turns = state.mentor.turns;
       const last = turns[turns.length - 1];
       const retrying = last !== undefined && last.role === "user" && last.content === trimmed;
-      // A retry re-marks the existing failed user turn as pending instead of
-      // appending a duplicate turn (and therefore a duplicate history entry).
       const nextTurns: MentorTurn[] = retrying
-        ? turns.map((turn, index) =>
-            index === turns.length - 1 ? { ...turn, pending: true } : turn,
-          )
+        ? turns.map((turn, index) => (index === turns.length - 1 ? { ...turn, pending: true } : turn))
         : [
             ...turns.map((turn) => (turn.pending ? { ...turn, pending: false } : turn)),
             { role: "user", content: trimmed, pending: true },
           ];
-      return {
-        ...state,
-        mentor: { turns: nextTurns, pending: true, error: null },
-      };
+      return { ...state, mentor: { turns: nextTurns, pending: true, error: null } };
     }
 
     case "mentor/success": {
-      const settled = state.mentor.turns.map((turn) =>
-        turn.pending ? { ...turn, pending: false } : turn,
-      );
+      const settled = state.mentor.turns.map((turn) => (turn.pending ? { ...turn, pending: false } : turn));
       return {
         ...state,
         mentor: {
@@ -503,13 +739,11 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return state.toast?.id === action.id ? { ...state, toast: null } : state;
 
     case "workspace/reset":
-      // The saved NVIDIA key is identity, not workspace content: it survives a
-      // session reset exactly as it survives a reload, and only Forget removes it.
       return {
         ...initialWorkspace,
-        profile: { ...DEFAULT_PROFILE, interests: [], skills: [] },
         key: state.key,
         models: state.models,
+        docs: { ...initialDocs(), plan: state.docs.plan, planStatus: state.docs.planStatus, siblingLimit: state.docs.siblingLimit },
       };
 
     default:

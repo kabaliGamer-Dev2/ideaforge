@@ -11,7 +11,7 @@ import Skeleton from "@/components/shared/Skeleton";
 import { getHealth, toFailure, type Health } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { formatHealthTime } from "@/lib/format";
-import { clearSessionId, getSessionId } from "@/lib/session";
+import { getSessionId } from "@/lib/session";
 import type { ToastState, ViewId } from "@/lib/workspace";
 
 type HealthState =
@@ -74,13 +74,22 @@ function storageOf(health: HealthState): { tone: StatusTone; label: string } {
 }
 
 export default function SettingsView({
-  onReset,
+  onClearSession,
   onNotify,
   onNavigate,
+  session,
 }: {
-  onReset: () => void;
+  onClearSession: () => void;
   onNotify: (message: string, tone: ToastState["tone"]) => void;
   onNavigate: (view: ViewId) => void;
+  session: {
+    savedAt: number | null;
+    ideaTitle: string | null;
+    docCount: number;
+    descriptionChars: number;
+    languages: number;
+    layers: number;
+  };
 }) {
   const [sessionId, setSessionId] = useState(() => getSessionId());
   const [health, setHealth] = useState<HealthState>({ status: "loading" });
@@ -121,16 +130,16 @@ export default function SettingsView({
         <div className="if-settings__sections">
           <SectionShell id="if-settings-provider" numeral="01" title="Provider">
             <dl className="if-spec">
-              <SpecRow label="Provider" value="NVIDIA (managed)" />
+              <SpecRow label="Provider" value="NVIDIA only" />
               <SpecRow
-                label="API key"
-                value="Not required — no key is entered or stored in this app"
+                label="Your key"
+                value="Optional. Stored in this browser (localStorage) only after Save key; sent with a request only when stored."
               />
-              <SpecRow label="Policy" value="One managed provider" />
+              <SpecRow label="Without a key" value="The server's managed key is tried, then deterministic templates." />
             </dl>
-            <Notice tone="info" title="No provider settings">
-              Generation runs on the managed provider only. This interface exposes no model picker
-              and no key field, and requests never carry a user key.
+            <Notice tone="info" title="One provider, two key sources">
+              Atelier v2 and v3 run on NVIDIA only. A saved key never appears in the page text, the
+              URL, sessionStorage or this ledger; Forget removes it from this browser.
             </Notice>
           </SectionShell>
 
@@ -145,9 +154,29 @@ export default function SettingsView({
                 />
               </div>
               <p className="if-field__hint">
-                Stored in sessionStorage for this browser tab. The workspace itself is in-memory: a
-                reload starts a fresh sheet, and only this id survives.
+                The workspace snapshot lives in <code>sessionStorage</code> for this browser tab:
+                your description, languages and layers, engine snapshot, selected project, its
+                research and all five documents. It survives reload and navigation; closing the tab
+                ends it. The saved NVIDIA key is separate, in <code>localStorage</code>, until Forget.
               </p>
+              <dl className="if-spec">
+                <SpecRow
+                  label="Workspace snapshot"
+                  value={
+                    session.savedAt
+                      ? `Saved ${formatHealthTime(new Date(session.savedAt).toISOString())}`
+                      : "Not saved yet"
+                  }
+                />
+                <SpecRow
+                  label="Project"
+                  value={session.ideaTitle ? `Placemarked · ${session.ideaTitle}` : "None placemarked"}
+                />
+                <SpecRow
+                  label="Holds"
+                  value={`${session.descriptionChars} description chars · ${session.languages} languages · ${session.layers} layers · ${session.docCount}/5 documents`}
+                />
+              </dl>
               <Button
                 variant="danger"
                 size="sm"
@@ -237,19 +266,19 @@ export default function SettingsView({
             <dl className="if-systemledger__rows">
               <div className="if-systemledger__row">
                 <dt>Provider</dt>
-                <dd>NVIDIA (managed)</dd>
-              </div>
-              <div className="if-systemledger__row">
-                <dt>Session</dt>
-                <dd>Browser tab</dd>
+                <dd>NVIDIA only</dd>
               </div>
               <div className="if-systemledger__row">
                 <dt>Workspace</dt>
-                <dd>In-memory</dd>
+                <dd>sessionStorage</dd>
+              </div>
+              <div className="if-systemledger__row">
+                <dt>Saved key</dt>
+                <dd>localStorage · until Forget</dd>
               </div>
             </dl>
             <p className="if-systemledger__foot">
-              Live health detail is in §03 above; nothing here is stored or shared.
+              Live health detail is in §03 above; the interface never claims more is saved than this.
             </p>
           </Sheet>
         </aside>
@@ -268,9 +297,9 @@ export default function SettingsView({
               variant="danger"
               onClick={() => {
                 setClearOpen(false);
-                clearSessionId();
-                setSessionId(getSessionId());
-                onReset();
+                onClearSession();
+                setSessionId("");
+                onNotify("Session cleared", "success");
               }}
             >
               Clear session
@@ -278,8 +307,9 @@ export default function SettingsView({
           </>
         }
       >
-        Clears this browser session’s id and any unsaved generation. Saved workspace ideas are not
-        deleted. You will return to the Atelier with a fresh sheet.
+        Clears the workspace snapshot (description, selection, research, documents, engine
+        snapshot) and the session id, then returns you to the Atelier. The saved NVIDIA key is not
+        touched — use Forget in the Atelier to remove it. Saved workspace ideas are not deleted.
       </Dialog>
     </div>
   );

@@ -10,6 +10,13 @@ answers and the response is marked `source: "fallback"`.
 
 ## Stack
 
+The frontend is the **Atelier** workspace: a four-band brief (project description, languages,
+full-stack layers, tools), an NVIDIA engine deck with a saved key vault and generation controls, a
+streamed generation view (three labelled idea slots + live thinking + phase rail), three distinct
+idea genres, a placemarked project deep dive, and a five-request document dispatch that shows exactly
+what context every request carries.
+
+
 - **Client** — React 19 + Vite 6 (`src/`), single page, no router
 - **Server** — Express 4 (`server/index.mjs`), also deployed as a Vercel function
 - **Logic** — `lib/` (prompt building, JSON sanitising/ranking, LLM provider pool, fallback engine)
@@ -61,11 +68,14 @@ the UI labels the fallback honestly.
 | `GET /api/health` | `{ ok, version, llm_configured, provider_policy, db_configured, nvidia_default_model, nvidia_key_present }` |
 | `GET /api/models` | NVIDIA model catalogue + default model |
 | `POST /api/nvidia/verify` | validate a visitor NVIDIA key (real probe; never stored/logged) |
-| `POST /api/generate` | interests/skills/notes/difficulty/weeks + engine settings → ranked ideas (+ `engine` receipt) |
+| `POST /api/generate` | description/interests/languages/layers/difficulty/weeks + engine settings → ranked ideas (+ `engine` receipt) |
+| `POST /api/generate/stream` | same body, SSE: phases, reasoning, content, three idea slots, final `done` payload; cancel by aborting the request |
 | `POST /api/ideas` · `GET /api/ideas?session_id=` | save / list ideas |
 | `POST /api/mentor` | intent-classified answer grounded in a saved idea |
 | `POST /api/research` | market/gap/validation dossier for an idea |
-| `POST /api/project-files` | PRD / BRAIN / ARCHITECTURE / PLAN / PLAN-DAY markdown |
+| `GET /api/project-files/plan` | ordered five-document request plan (server truth for the UI queue) |
+| `POST /api/project-files/:doc` | generate ONE document (`prd`/`architecture`/`brain`/`plan`/`plan-day`) with the full project context + already-generated sibling documents |
+| `POST /api/project-files` | legacy single-request pack (all five, kept for compatibility) |
 
 ## Design docs
 

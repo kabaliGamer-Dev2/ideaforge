@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, type ReactNode } from "react";
+import { useCallback, useEffect, useReducer, useRef, type ReactNode } from "react";
 import AtelierView from "./components/atelier/AtelierView";
 import DocumentsView from "./components/documents/DocumentsView";
 import GuideView from "./components/guide/GuideView";
@@ -9,20 +9,28 @@ import AppShell from "./components/shell/AppShell";
 import GatedView from "./components/shell/GatedView";
 import {
   askMentor,
-  generateIdeas,
-  generateProjectFiles,
+  generateDocDocument,
+  getDocPlan,
   getModels,
   researchIdea,
   saveIdea,
+  streamIdeas,
   toFailure,
 } from "@/lib/api";
+import type { DocKey, DocSpec } from "@/lib/docs";
 import { clearStoredKey, writeStoredKey } from "@/lib/nvidia";
-import { gateFor, routeFor, useHashRoute } from "@/lib/routes";
 import {
-  effectiveProfile,
+  clearWorkspaceSnapshot,
+  loadWorkspaceSnapshot,
+  saveWorkspaceSnapshot,
+  snapshotSavedAt,
+} from "@/lib/persistence";
+import { routeFor, useHashRoute } from "@/lib/routes";import { clearSessionId } from "@/lib/session";
+import {
   gatesFor,
   generationEngineOf,
   generationProfileOf,
+  initialDocs,
   initialWorkspace,
   isGenerationStale,
   selectedIdeaOf,
@@ -31,11 +39,32 @@ import {
   type ModelCatalogue,
   type Profile,
   type ToastState,
+  type WorkspaceState,
 } from "@/lib/workspace";
+
+function hydrateWorkspace(base: WorkspaceState): WorkspaceState {
+  const snapshot = loadWorkspaceSnapshot();
+  if (!snapshot) return base;
+  return {
+    ...base,
+    profile: { ...base.profile, ...snapshot.profile },
+    engine: { ...base.engine, ...snapshot.engine },
+    generation: snapshot.generation,
+    selectedIdeaId: snapshot.selectedIdeaId,
+    research: snapshot.research,
+    docs: { ...initialDocs(), ...snapshot.docs },
+  };
+}
 
 export default function App() {
   const { view, navigate } = useHashRoute();
-  const [state, dispatch] = useReducer(workspaceReducer, initialWorkspace);
+  const [state, dispatch] = useReducer(workspaceReducer, initialWorkspace, hydrateWorkspace);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const streamController = useRef<AbortController | null>(null);
+  const docsRunning = useRef(false);
+  const restoredRoute = useRef(false);
+  const skipNextPersist = useRef(false);
 
   const gates = gatesFor(state);
   const selectedIdea = selectedIdeaOf(state);
@@ -55,6 +84,32 @@ export default function App() {
     heading?.focus();
   }, [view]);
 
+  // Restore the last working context's route once, after a reload.
+  useEffect(() => {
+    if (restoredRoute.current) return;
+    restoredRoute.current = true;
+    const snapshot = loadWorkspaceSnapshot();
+    if (snapshot?.selectedIdeaId && (view === "atelier" || view === "ideas")) {
+      if (snapshot.generation.status === "ready") navigate("project");
+    }
+  }, [navigate, view]);
+
+  // Persist the temporary workspace in sessionStorage (never the NVIDIA key).
+  useEffect(() => {
+    if (skipNextPersist.current) {
+      skipNextPersist.current = false;
+      return;
+    }
+    saveWorkspaceSnapshot({
+      profile: state.profile,
+      engine: state.engine,
+      generation: state.generation,
+      selectedIdeaId: state.selectedIdeaId,
+      research: state.research,
+      docs: state.docs,
+    });
+  }, [state.profile, state.engine, state.generation, state.selectedIdeaId, state.research, state.docs]);
+
   const loadModels = useCallback(async () => {
     dispatch({ type: "models/load" });
     try {
@@ -71,20 +126,39 @@ export default function App() {
     }
   }, []);
 
-  // The catalogue is public, small and needed by the Atelier cards: load once.
+  const loadDocPlan = useCallback(async () => {
+    dispatch({ type: "docs/plan/loading" });
+    try {
+      const plan = await getDocPlan();
+      dispatch({
+        type: "docs/plan/success",
+        plan: plan.map((item) => item.spec),
+        siblingLimit: plan[0]?.siblingContextLimit ?? 6000,
+      });
+    } catch (error) {
+      dispatch({ type: "docs/plan/error", message: toFailure(error).message });
+    }
+  }, []);
+
   useEffect(() => {
     void loadModels();
-  }, [loadModels]);
+    void loadDocPlan();
+  }, [loadModels, loadDocPlan]);
 
   const handleProfileChange = useCallback((profile: Profile) => {
     dispatch({ type: "profile/changed", profile });
+    if (Object.values(stateRef.current.docs.entries).some((entry) => entry.content !== null)) {
+      dispatch({ type: "docs/stale-all" });
+    }
   }, []);
 
   const handleEngineChange = useCallback((engine: EngineSettings) => {
     dispatch({ type: "engine/changed", engine });
+    if (Object.values(stateRef.current.docs.entries).some((entry) => entry.content !== null)) {
+      dispatch({ type: "docs/stale-all" });
+    }
   }, []);
 
-  /** Save is the only commit path for the key: write storage, then mirror it in state. */
   const handleSaveKey = useCallback((key: string): boolean => {
     const stored = writeStoredKey(key);
     if (!stored) return false;
@@ -97,32 +171,57 @@ export default function App() {
     dispatch({ type: "key/forgotten" });
   }, []);
 
+  /** Streams generation; the Ideas view is opened immediately so the console is visible. */
   const handleGenerate = useCallback(
     async (profile: Profile) => {
-      dispatch({ type: "generate/start" });
+      streamController.current?.abort();
+      const controller = new AbortController();
+      streamController.current = controller;
+      navigate("ideas");
+      dispatch({ type: "stream/start" });
       try {
-        // The API layer attaches the request profile/engine as immutable snapshots.
-        const result = await generateIdeas(profile, state.engine, state.key?.key ?? null);
-        dispatch({ type: "generate/success", result });
-        navigate("ideas");
+        const engine = stateRef.current.engine;
+        const result = await streamIdeas(
+          profile,
+          engine,
+          stateRef.current.key?.key ?? null,
+          {
+            onPhase: (stage, label) => dispatch({ type: "stream/phase", stage, label }),
+            onReasoning: (text) => dispatch({ type: "stream/reasoning", text }),
+            onContent: (text) => dispatch({ type: "stream/content", text }),
+            onSlot: (index, slotState) => dispatch({ type: "stream/slot", index, state: slotState }),
+            onError: (message, code) => dispatch({ type: "stream/error", message, code }),
+          },
+          controller.signal,
+        );
+        dispatch({ type: "stream/done", result });
       } catch (error) {
+        // A user cancel aborts the fetch. Some browsers/runtimes surface that as
+        // a plain TypeError or a closed body rather than AbortError, so the
+        // controller's signal is the authority: never overwrite the neutral
+        // cancelled state with an error.
+        if (controller.signal.aborted) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
         const failure = toFailure(error);
-        dispatch({
-          type: "generate/error",
-          message: failure.message,
-          code: failure.code,
-          retryable: failure.retryable,
-        });
+        dispatch({ type: "stream/error", message: failure.message, code: failure.code });
+      } finally {
+        if (streamController.current === controller) streamController.current = null;
       }
     },
-    [navigate, state.engine, state.key],
+    [navigate],
   );
 
-  const handleRegenerate = useCallback(() => {
-    void handleGenerate(effectiveProfile(state.profile));
-  }, [handleGenerate, state.profile]);
+  const handleCancelStream = useCallback(() => {
+    streamController.current?.abort();
+    streamController.current = null;
+    dispatch({ type: "stream/cancel" });
+  }, []);
 
-  const handleSelect = useCallback(
+  const handleRegenerate = useCallback(() => {
+    void handleGenerate(stateRef.current.profile);
+  }, [handleGenerate]);
+
+  const handleSelectIdea = useCallback(
     (id: string) => {
       dispatch({ type: "idea/select", id });
       navigate("project");
@@ -130,115 +229,162 @@ export default function App() {
     [navigate],
   );
 
-  const handleSave = useCallback(async () => {
-    if (!selectedIdea) return;
-    const clientId = selectedIdea.id;
-    dispatch({ type: "save/start", clientId });
+  const handleSaveIdea = useCallback(async () => {
+    const idea = selectedIdeaOf(stateRef.current);
+    if (!idea) return;
+    dispatch({ type: "save/start", clientId: idea.id });
     try {
-      const { id } = await saveIdea(selectedIdea);
-      dispatch({ type: "save/success", dbId: id, clientId });
-      dispatch({ type: "toast/show", message: "Idea saved — the mentor is unlocked", tone: "success" });
+      const saved = await saveIdea(idea);
+      dispatch({ type: "save/success", dbId: saved.id, clientId: idea.id });
     } catch (error) {
-      dispatch({ type: "save/error", clientId, message: toFailure(error).message });
+      dispatch({ type: "save/error", message: toFailure(error).message, clientId: idea.id });
     }
-  }, [selectedIdea]);
-
-  /**
-   * Research, documents and the mentor reuse the generation's immutable engine
-   * contract; the key is the currently saved identity (saving/forgetting a key
-   * never invalidates a result, and a forgotten key simply falls back to the pool).
-   */
-  const requestProfile = generationProfile ?? state.profile;
-  const requestEngine = generationEngine ?? state.engine;
-  const requestKey = state.key?.key ?? null;
-
-  const handleRunResearch = useCallback(async () => {
-    if (!selectedIdea) return;
-    const ideaId = selectedIdea.id;
-    dispatch({ type: "research/start", ideaId });
-    try {
-      const { dossier, source, provider } = await researchIdea(
-        selectedIdea,
-        requestProfile,
-        requestEngine,
-        requestKey,
-      );
-      dispatch({ type: "research/success", ideaId, dossier, source, provider });
-    } catch (error) {
-      dispatch({ type: "research/error", ideaId, message: toFailure(error).message });
-    }
-  }, [selectedIdea, requestProfile, requestEngine, requestKey]);
-
-  const handleGenerateFiles = useCallback(
-    async (regenerate: boolean) => {
-      if (!selectedIdea) return;
-      const ideaId = selectedIdea.id;
-      dispatch({ type: "files/start", ideaId });
-      try {
-        const dossier =
-          state.research.status === "ready" && state.research.ideaId === ideaId
-            ? state.research.dossier
-            : undefined;
-        const { files, source, provider } = await generateProjectFiles(
-          selectedIdea,
-          requestProfile,
-          requestEngine,
-          requestKey,
-          dossier,
-        );
-        dispatch({ type: "files/success", ideaId, files, source, provider });
-        dispatch({
-          type: "toast/show",
-          message: regenerate ? "Documents regenerated" : "Starter pack generated",
-          tone: "success",
-        });
-      } catch (error) {
-        dispatch({ type: "files/error", ideaId, message: toFailure(error).message });
-      }
-    },
-    [selectedIdea, requestProfile, requestEngine, requestKey, state.research],
-  );
-
-  const handleAskMentor = useCallback(
-    async (message: string) => {
-      if (!selectedIdea || state.save.status !== "ready") return;
-      const history = state.mentor.turns
-        .filter((turn) => !turn.pending)
-        .map((turn) => ({ role: turn.role, content: turn.content }));
-      // A retry re-marks the failed turn rather than appending a duplicate; drop
-      // it from the history payload so the model does not receive it twice.
-      const last = history[history.length - 1];
-      if (last !== undefined && last.role === "user" && last.content === message) history.pop();
-      dispatch({ type: "mentor/start", message });
-      try {
-        const { reply, source, intent } = await askMentor({
-          ideaId: state.save.dbId,
-          message,
-          history,
-          engine: requestEngine,
-          apiKey: requestKey,
-        });
-        dispatch({ type: "mentor/success", reply, source, intent });
-      } catch (error) {
-        dispatch({ type: "mentor/error", message: toFailure(error).message });
-      }
-    },
-    [selectedIdea, state.save, state.mentor.turns, requestEngine, requestKey],
-  );
-
-  const handleReset = useCallback(() => {
-    dispatch({ type: "workspace/reset" });
-    dispatch({ type: "toast/show", message: "Session cleared", tone: "info" });
-    // Stay on Settings: the confirmation is visible where the action was taken, and
-    // no toast can ever float over the Atelier's sticky GenerateBar.
   }, []);
 
-  // A toast belongs to the view that produced it. Navigating away dismisses it, so a
-  // confirmation can never overlay a different screen's sticky action bar or CTA.
-  useEffect(() => {
-    if (state.toast) dispatch({ type: "toast/clear", id: state.toast.id });
-    // Only route changes matter here; showing a toast must not dismiss itself.
-  }, [view]);
+  const handleResearch = useCallback(async () => {
+    const idea = selectedIdeaOf(stateRef.current);
+    if (!idea) return;
+    const profile = generationProfileOf(stateRef.current) ?? stateRef.current.profile;
+    const engine = generationEngineOf(stateRef.current) ?? stateRef.current.engine;
+    dispatch({ type: "research/start", ideaId: idea.id });
+    try {
+      const result = await researchIdea(idea, profile, engine, stateRef.current.key?.key ?? null);
+      dispatch({
+        type: "research/success",
+        ideaId: idea.id,
+        dossier: result.dossier,
+        source: result.source,
+        provider: result.provider,
+      });
+    } catch (error) {
+      dispatch({ type: "research/error", ideaId: idea.id, message: toFailure(error).message });
+    }
+  }, []);
+
+  const handleAskMentor = useCallback(async (message: string) => {
+    const idea = selectedIdeaOf(stateRef.current);
+    if (!idea) return;
+    const history = stateRef.current.mentor.turns
+      .filter((turn) => !turn.pending)
+      .map((turn) => ({ role: turn.role, content: turn.content }));
+    dispatch({ type: "mentor/start", message });
+    try {
+      const result = await askMentor({
+        ideaId: idea.id,
+        message,
+        history,
+        engine: stateRef.current.engine,
+        apiKey: stateRef.current.key?.key ?? null,
+      });
+      dispatch({ type: "mentor/success", reply: result.reply, source: result.source, intent: result.intent });
+    } catch (error) {
+      dispatch({ type: "mentor/error", message: toFailure(error).message });
+    }
+  }, []);
+
+  /** Sequential per-file runner: exactly one request at a time, context grows. */
+  const runDocumentQueue = useCallback(
+    async (keys: DocKey[]) => {
+      if (docsRunning.current) return;
+      const idea = selectedIdeaOf(stateRef.current);
+      if (!idea) return;
+      const profile = generationProfileOf(stateRef.current) ?? stateRef.current.profile;
+      const engine = generationEngineOf(stateRef.current) ?? stateRef.current.engine;
+      const research = stateRef.current.research;
+      // Keep a local ordered copy of what succeeded: React state is updated by
+      // dispatch asynchronously, and the next request must carry the latest text.
+      const generated: Partial<Record<DocKey, string>> = {};
+      for (const spec of stateRef.current.docs.plan) {
+        const entry = stateRef.current.docs.entries[spec.key];
+        if (entry?.status === "done" && entry.content) generated[spec.key] = entry.content;
+      }
+      docsRunning.current = true;
+      try {
+        for (const key of keys) {
+          const current = stateRef.current;
+          const plan = current.docs.plan;
+          const index = plan.findIndex((spec) => spec.key === key);
+          const earlier = index < 0 ? [] : plan.slice(0, index);
+          const carried = earlier.filter((spec) => generated[spec.key] !== undefined);
+          const contextDocs: Partial<Record<DocKey, string>> = {};
+          carried.forEach((spec) => {
+            const content = generated[spec.key];
+            if (content) contextDocs[spec.key] = content;
+          });
+          dispatch({
+            type: "docs/start",
+            key,
+            carriedFiles: carried.map((spec) => spec.file),
+          });
+          const startedAt = Date.now();
+          try {
+            const result = await generateDocDocument({
+              key,
+              idea,
+              profile,
+              research: research.status === "ready" ? research.dossier : undefined,
+              contextDocs,
+              engine,
+              apiKey: stateRef.current.key?.key ?? null,
+            });
+            generated[key] = result.content;
+            dispatch({
+              type: "docs/success",
+              key,
+              content: result.content,
+              source: result.source,
+              provider: result.provider,
+              chars: result.content.length,
+              elapsedMs: Date.now() - startedAt,
+            });
+          } catch (error) {
+            dispatch({
+              type: "docs/error",
+              key,
+              message: toFailure(error).message,
+              elapsedMs: Date.now() - startedAt,
+            });
+          }
+        }
+      } finally {
+        docsRunning.current = false;
+      }
+    },
+    [],
+  );
+
+  const handleRunAllDocs = useCallback(() => {
+    const plan: DocSpec[] = stateRef.current.docs.plan;
+    void runDocumentQueue(plan.map((spec) => spec.key));
+  }, [runDocumentQueue]);
+
+  const handleRunOneDoc = useCallback(
+    (key: DocKey) => {
+      void runDocumentQueue([key]);
+    },
+    [runDocumentQueue],
+  );
+
+  const handleRunStaleDocs = useCallback(() => {
+    const staleKeys = stateRef.current.docs.plan
+      .filter((spec) => {
+        const entry = stateRef.current.docs.entries[spec.key];
+        return entry?.content !== null && entry?.content !== undefined && entry.stale;
+      })
+      .map((spec) => spec.key);
+    if (staleKeys.length === 0) return;
+    void runDocumentQueue(staleKeys);
+  }, [runDocumentQueue]);
+
+  const handleClearSession = useCallback(() => {
+    streamController.current?.abort();
+    streamController.current = null;
+    clearWorkspaceSnapshot();
+    clearSessionId();
+    skipNextPersist.current = true;
+    dispatch({ type: "workspace/reset" });
+    navigate("atelier");
+  }, [navigate]);
 
   const handleNotify = useCallback((message: string, tone: ToastState["tone"]) => {
     dispatch({ type: "toast/show", message, tone });
@@ -270,84 +416,120 @@ export default function App() {
             void handleGenerate(profile);
           }}
           onRegenerate={handleRegenerate}
-        />
-      );
-    }
-
-    if (view === "guide") return <GuideView />;
-
-    if (view === "settings") {
-      return (
-        <SettingsView
-          onReset={handleReset}
-          onNotify={handleNotify}
-          onNavigate={navigate}
-        />
-      );
-    }
-
-    const gate = gateFor(view, gates);
-    if (!gate.allowed) {
-      return (
-        <GatedView
-          index={route.navIndex}
-          title={route.label}
-          heading={gate.heading}
-          body={gate.body}
-          cta={gate.cta}
-          onNavigate={navigate}
+          onViewStream={() => navigate("ideas")}
         />
       );
     }
 
     if (view === "ideas") {
-      return (
+      return gates.ideas ? (
         <IdeasView
           generation={state.generation}
           generationError={state.generationError}
+          stream={state.stream}
           selectedIdeaId={state.selectedIdeaId}
           stale={stale}
-          onSelect={handleSelect}
+          onPlacemark={handleSelectIdea}
           onRegenerate={handleRegenerate}
+          onCancel={handleCancelStream}
+          onNavigate={navigate}
+        />
+      ) : (
+        <GatedView
+          index={route.navIndex}
+          title={route.label}
+          heading="No sheets yet"
+          body="The Ideas workspace opens as soon as a generation starts. Describe the project and press Generate."
+          cta={{ label: "Configure the atelier", view: "atelier" }}
           onNavigate={navigate}
         />
       );
     }
 
-    if (view === "project" && selectedIdea) {
+    if (view === "project") {
+      if (selectedIdea) {
+        return (
+          <ProjectView
+            idea={selectedIdea}
+            rank={rank}
+            save={state.save}
+            research={state.research}
+            mentor={state.mentor}
+            profileNote={generationProfile?.notes ?? null}
+            languages={generationProfile?.languages ?? state.profile.languages}
+            layers={generationProfile?.layers ?? state.profile.layers}
+            onSave={() => {
+              void handleSaveIdea();
+            }}
+            onRunResearch={() => {
+              void handleResearch();
+            }}
+            onAskMentor={(message) => {
+              void handleAskMentor(message);
+            }}
+            onOpenAtelier={() => navigate("atelier")}
+          />
+        );
+      }
       return (
-        <ProjectView
-          idea={selectedIdea}
-          rank={rank}
-          save={state.save}
-          research={state.research}
-          mentor={state.mentor}
-          onSave={() => {
-            void handleSave();
-          }}
-          onRunResearch={() => {
-            void handleRunResearch();
-          }}
-          onAskMentor={(message) => {
-            void handleAskMentor(message);
-          }}
+        <GatedView
+          index={route.navIndex}
+          title={route.label}
+          heading="No project placed"
+          body="Placemark one of the three sheets on Ideas to open its project page."
+          cta={{ label: "Open the sheets", view: "ideas" }}
+          onNavigate={navigate}
         />
       );
     }
 
-    if (view === "documents" && selectedIdea) {
+    if (view === "documents") {
+      if (selectedIdea) {
+        return (
+          <DocumentsView
+            idea={selectedIdea}
+            docs={state.docs}
+            profile={generationProfile ?? state.profile}
+            research={state.research}
+            engine={generationEngine ?? state.engine}
+            running={state.docs.plan.some((spec) => state.docs.entries[spec.key]?.status === "generating")}
+            onRunAll={handleRunAllDocs}
+            onRunOne={handleRunOneDoc}
+            onRunStale={handleRunStaleDocs}
+            onNotify={handleNotify}
+          />
+        );
+      }
       return (
-        <DocumentsView
-          idea={selectedIdea}
-          files={state.files}
-          profile={requestProfile}
-          onGenerate={() => {
-            void handleGenerateFiles(false);
-          }}
-          onRegenerate={() => {
-            void handleGenerateFiles(true);
-          }}
+        <GatedView
+          index={route.navIndex}
+          title={route.label}
+          heading="No project placed"
+          body="Placemark a sheet first, then dispatch its five documents."
+          cta={{ label: "Open the sheets", view: "ideas" }}
+          onNavigate={navigate}
+        />
+      );
+    }
+
+    if (view === "guide") {
+      return <GuideView />;
+    }
+
+    if (view === "settings") {
+      return (
+        <SettingsView
+          onClearSession={handleClearSession}
           onNotify={handleNotify}
+          onNavigate={navigate}
+          session={{
+            savedAt: snapshotSavedAt(),
+            ideaTitle: selectedIdea?.title ?? null,
+            docCount: Object.values(state.docs.entries).filter((entry) => entry.status === "done").length,
+            descriptionChars: state.profile.notes.trim().length,
+            languages: state.profile.languages.length,
+            layers: state.profile.layers.length,
+          }}
         />
       );
     }
@@ -356,8 +538,8 @@ export default function App() {
       <GatedView
         index={route.navIndex}
         title={route.label}
-        heading="No sheet to open"
-        body="Start from the Atelier to generate a profile, then open one of the three ranked sheets."
+        heading="Nothing here yet"
+        body="Start from the Atelier to write the brief and generate three sheets."
         cta={{ label: "Configure the atelier", view: "atelier" }}
         onNavigate={navigate}
       />

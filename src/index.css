@@ -10,6 +10,7 @@
 @import "./styles/components.css";
 @import "./styles/views.css";
 @import "./styles/atelier-v2.css";
+@import "./styles/atelier-v3.css";
 @import "./styles/motion.css";
 
 :root {
@@ -38,6 +39,8 @@
   --muted-forest: #35543c;
   --ink: #20251f;
   --muted-ink: #687064;
+  /* Stone-safe small text (computed 5.1:1 on --stone; QA A1). */
+  --ink-on-stone-muted: #4f5850;
   --ink-strong-on-stone: var(--forest);
   --ink-on-emphasis: var(--warm-white);
   --ink-muted-on-emphasis: var(--soft-sage);

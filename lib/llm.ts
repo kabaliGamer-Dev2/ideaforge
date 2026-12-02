@@ -6,7 +6,7 @@ import {
 
 const PROVIDER_TIMEOUT_MS = 45000;
 // Nemotron Ultra reasons before answering; give NVIDIA room for a 16k-token reply.
-const NVIDIA_TIMEOUT_MS = 150000;
+const NVIDIA_TIMEOUT_MS = 240000;
 const RATE_LIMIT_RETRIES = 3;
 const RATE_LIMIT_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 10000;
@@ -226,6 +226,158 @@ async function callProvider(
     }
   }
   return { error: "http_429" };
+}
+
+
+// ───────────────────────────────────────────────────────────── streaming (SSE)
+export interface StreamHandlers {
+  onReasoning?: (chunk: string) => void;
+  onContent?: (chunk: string) => void;
+}
+
+/**
+ * Streaming variant of callLlm for the Atelier's live generation view.
+ *
+ * Reads NVIDIA's OpenAI-compatible SSE stream, forwarding reasoning_content and
+ * content deltas as they arrive, and still returns the fully assembled reply so
+ * the caller can run the same JSON guard/rank pipeline as the non-streaming route.
+ */
+async function streamProvider(
+  p: ProviderConfig,
+  system: string,
+  user: string,
+  engineMaxTokens: number,
+  handlers: StreamHandlers,
+  externalSignal?: AbortSignal,
+): Promise<ProviderReply | { error: string }> {
+  if (providerOnCooldown(p)) return { error: "rate_limited" };
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), p.timeoutMs ?? PROVIDER_TIMEOUT_MS);
+  const forwardAbort = () => controller.abort();
+  externalSignal?.addEventListener("abort", forwardAbort, { once: true });
+  try {
+    const tokenLimit = Math.max(1, Math.min(engineMaxTokens, p.maxOutput ?? 16384));
+    const body: Record<string, unknown> = {
+      model: p.model,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      temperature: p.temperature ?? 1,
+      max_tokens: tokenLimit,
+      top_p: p.topP ?? 0.95,
+      stream: true,
+    };
+    if (p.thinking !== false) {
+      body.chat_template_kwargs = { enable_thinking: true };
+    }
+    const res = await fetch(`${p.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${p.apiKey}`,
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok || !res.body) {
+      const detail = await res.text().catch(() => "");
+      const retryable = res.status === 429 || (res.status >= 500 && res.status <= 504);
+      cooldownUntil.set(cooldownKey(p), Date.now() + (QUOTA_PATTERNS.test(detail) ? COOLDOWN_QUOTA_MS : COOLDOWN_RATE_LIMIT_MS));
+      console.log(`[llm] NVIDIA stream http_${res.status}: ${detail.slice(0, 200)}`);
+      return { error: `http_${res.status}${retryable ? "_retryable" : ""}` };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let content = "";
+    let reasoning = "";
+
+    const consumeLine = (rawLine: string) => {
+      const line = rawLine.replace(/\r$/, "");
+      if (!line.startsWith("data:")) return;
+      const payload = line.slice(5).trim();
+      if (payload.length === 0 || payload === "[DONE]") return;
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: { delta?: { content?: string | null; reasoning_content?: string | null } }[];
+        };
+        const delta = parsed.choices?.[0]?.delta;
+        if (!delta) return;
+        if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+          reasoning += delta.reasoning_content;
+          handlers.onReasoning?.(delta.reasoning_content);
+        }
+        if (typeof delta.content === "string" && delta.content.length > 0) {
+          content += delta.content;
+          handlers.onContent?.(delta.content);
+        }
+      } catch {
+        /* ignore malformed keep-alive frames */
+      }
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        consumeLine(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf("\n");
+      }
+    }
+    if (buffer.length > 0) consumeLine(buffer);
+
+    const text = content.length > 0 ? content : reasoning;
+    if (text.length === 0) return { error: "empty_response" };
+    return {
+      text,
+      provider: p.name,
+      model: p.model,
+      elapsedMs: Date.now() - startedAt,
+      keySource: p.userKey ? "user" : "managed",
+    };
+  } catch (err) {
+    if (externalSignal?.aborted) return { error: "cancelled" };
+    if (controller.signal.aborted) return { error: "timeout" };
+    return { error: "network" };
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", forwardAbort);
+  }
+}
+
+export async function callLlmStream(
+  system: string,
+  user: string,
+  engine: EngineRequest,
+  handlers: StreamHandlers = {},
+  defaultMaxTokens = 16384,
+  externalSignal?: AbortSignal,
+): Promise<LlmResult> {
+  const available = providers(engine);
+  if (available.length === 0) return { error: "not_configured" };
+  const wantedTokens = Math.max(
+    1,
+    Math.min(clampNumber(engine.maxTokens, 256, 16384, defaultMaxTokens), 16384),
+  );
+
+  return serialized(async () => {
+    for (const p of available) {
+      if (externalSignal?.aborted) return { error: "cancelled" };
+      const result = await streamProvider(p, system, user, wantedTokens, handlers, externalSignal);
+      if ("text" in result) return result;
+      console.log(`[llm] NVIDIA stream ${p.userKey ? "user" : "managed"} key failed: ${result.error} — trying next`);
+      if (externalSignal?.aborted) return { error: "cancelled" };
+    }
+    return { error: "all_providers_failed" };
+  });
 }
 
 export type LlmResult = ProviderReply | { error: string };

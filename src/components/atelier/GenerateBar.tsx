@@ -2,20 +2,21 @@ import { useEffect, useState } from "react";
 import Button from "@/components/shared/Button";
 
 /**
- * The Atelier's single primary action, pinned to the bottom of the viewport.
- * Validation is surfaced here (never a pre-emptive disabled button); loading
- * keeps the label stable and reports elapsed seconds honestly.
+ * The single primary action. While the stream runs it offers a secondary
+ * "View live stream →", so the console is one click away without hiding the bar.
  */
 export default function GenerateBar({
   pending,
   error,
   summary,
   onGenerate,
+  onViewStream,
 }: {
   pending: boolean;
   error: string | null;
   summary: string;
   onGenerate: () => void;
+  onViewStream: () => void;
 }) {
   const [elapsed, setElapsed] = useState(0);
 
@@ -50,7 +51,15 @@ export default function GenerateBar({
           ) : (
             <p className="if-generatebar__summary">{summary}</p>
           )}
-          <p className="if-generatebar__hint">Exactly three, ranked by fit.</p>
+          <p className="if-generatebar__hint">
+            {pending ? (
+              <button type="button" className="if-generatebar__streamlink" onClick={onViewStream}>
+                View live stream →
+              </button>
+            ) : (
+              "Exactly three, ranked by fit. Your description and stack are sent verbatim."
+            )}
+          </p>
         </div>
         <div className="if-generatebar__action">
           <Button

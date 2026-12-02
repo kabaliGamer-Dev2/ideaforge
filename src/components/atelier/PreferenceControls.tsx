@@ -4,7 +4,7 @@ import SegmentedControl from "@/components/shared/SegmentedControl";
 import { DIFFICULTY_OPTIONS } from "@/lib/format";
 import type { Difficulty } from "@/lib/types";
 
-/** Difficulty (segmented, roving) + weeks (1–52). Customized mode only. */
+/** Difficulty (segmented, roving) + weeks (1–52), inside §01 Brief. */
 export default function PreferenceControls({
   difficulty,
   weeks,

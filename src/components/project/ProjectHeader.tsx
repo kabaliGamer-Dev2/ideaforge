@@ -1,4 +1,4 @@
-import { Check, Save } from "lucide-react";
+import { Check, Save, MapPin } from "lucide-react";
 import Button from "@/components/shared/Button";
 import Notice from "@/components/shared/Notice";
 import Sheet from "@/components/shared/Sheet";
@@ -7,10 +7,9 @@ import type { ClientIdea } from "@/lib/types";
 import type { SaveState } from "@/lib/workspace";
 
 /**
- * The title block: rank margin, the view's single h1 (inside a real header
- * landmark), and an architectural label/value block in the ledger column. Save
- * is the one primary action until the idea is actually saved; a DB-off failure
- * is shown here with recovery and its message verbatim.
+ * The title block: rank margin, the view's single h1, and a state marker above
+ * the title. The placemark is the first fact about this page (chosen from three
+ * sheets); it is real text, not a badge or a tooltip.
  */
 export default function ProjectHeader({
   idea,
@@ -41,6 +40,11 @@ export default function ProjectHeader({
         </div>
 
         <div className="if-projectheader__main">
+          <p className="if-placemark">
+            <MapPin size={18} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" />
+            <span className="if-placemark__plate">PLACEMARKED</span>
+            <span className="if-placemark__note">Chosen from three sheets</span>
+          </p>
           <h1 className="if-projectheader__title" id="view-title" tabIndex={-1}>
             {idea.title}
           </h1>

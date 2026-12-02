@@ -1,15 +1,12 @@
 import type { Profile } from "@/lib/workspace";
 
-/**
- * §01 margin marginalia: the brief's own counts. Read-only, no live-region spam
- * on typing; at <768 it becomes a three-cell strip above the content.
- */
+/** §01 margin: four rows, description first. */
 export default function BriefIndex({ profile }: { profile: Profile }) {
-  const skills = profile.mode === "automatic" ? "AUTO" : String(profile.skills.length);
   const rows = [
+    { label: "Description", value: `${profile.notes.trim().length} / 1,000` },
     { label: "Interests", value: String(profile.interests.length) },
-    { label: "Skills", value: skills },
-    { label: "Notes", value: `${profile.notes.length}/1,000` },
+    { label: "Languages", value: `${profile.languages.length} / 12` },
+    { label: "Layers", value: `${profile.layers.length} / 8` },
   ];
 
   return (

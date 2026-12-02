@@ -590,5 +590,247 @@ The Save status is still announced by its own `role="status"` line.
 8. Mobile fold assertions are unchanged: both `Show engine` and `Show logic`
    remain the collapsed default at 390/360.
 
+---
+
+## 10. Atelier v3 — field kit, streaming, genres, per-file dispatch
+
+Inputs: `14-ATELIER-V3.md`, `15-ATELIER-V3-VISUAL.md`. Backend contract was
+already shipped and was **not modified**. No new dependencies; no edits to
+`scripts/frontend-test.mjs`, `.env*`, or the server.
+
+### 10.1 Atelier
+
+- Automatic/Customized are gone. Four always-on bands: **01 BRIEF · 02 STACK ·
+  03 ENGINE · 04 LOGIC**, sticky under the viewport top.
+- §01 starts with the **project description** (textarea, live 0/1,000 counter,
+  sent verbatim in every request), then interests, scope presets, difficulty and
+  weeks. §02 carries **12 languages in 5 groups** and the **8-row full-stack
+  ladder** (ordinal, group, state); both write `profile.languages`/`profile.layers`
+  and contribute concrete tools to `skills` through `tech-v3.ts`. An optional
+  *Specific tools* disclosure is the only derived catalogue affordance.
+- §03 keeps the v2 key vault/model deck/parameters and gains a v3 request
+  contract margin (description chars + composition). §04 stays the folded logic
+  channel with the formula/JSON blocks from the fix pass.
+- Generate now routes immediately to `#/ideas`; the bar shows
+  `Composing three sheets… (Ns)` and a `View live stream →` link while loading.
+
+### 10.2 Streaming (Ideas)
+
+- The stream lives in `App` (`stream` slice + `AbortController`), so navigation
+  does not kill it. `POST /api/generate/stream` is parsed by a small SSE reader in
+  `api.ts` (named events, multi-line frames, unknown events ignored).
+- `IdeasView` renders the composer while composing: 44px five-phase rail
+  (`Brief→Engine→Stream→Guard→Rank`, server labels appended to the console),
+  188px mono thinking console (auto-follow with a pause/follow control, reduced
+  motion safe), elapsed timer, Cancel, and three labelled slot frames that use the
+  real genre names. Slot lamps change only on `slot` events. On `done` the band
+  collapses to the existing receipt strip and the completed genres fill the same
+  order; on `error` a recoverable Notice (Try again / edit brief) replaces it.
+- Fallback completes honestly as `TEMPLATE FALLBACK` with the receipt showing
+  `deterministic`; a fallback stream can finish before the composer paints, which
+  is truthful rather than a fake delay.
+
+### 10.3 Three genres, one frame
+
+`IdeaSheet` now implements three genuinely different compositions with the
+identical caption/title/metadata/why/fit/stack/action frame:
+
+- `01 Narrative dossier`: margin metadata + lede + pale-sage why-note + evidence ledger.
+- `02 Feature ledger`: two-column numbered inventory, why aside, evidence rail.
+- `03 Build sheet`: build spine (roadmap) + definition-of-done checklist + evidence rail.
+
+No top pick, no enlarged first sheet, one `Placemark this project` action per
+sheet (Lucide `MapPin` 16, `aria-label` includes the title).
+
+### 10.4 Project + placemark
+
+Project header adds the `PLACEMARKED · Chosen from three sheets` state marker above
+the h1. §01 keeps the summary and adds `YOUR BRIEF · PASSED VERBATIM` from the
+generation snapshot (never live form state). §04 becomes “What we’re building
+with”: snapshot languages, ordered layers, implied tools, then the idea stack and
+matched skills. The existing eight sections, research and mentor are untouched.
+
+### 10.5 Documents — five requests, one ledger
+
+- On mount the app requests `GET /api/project-files/plan`; the five rows come from
+  that server contract (no hardcoded sixth file). Nothing is generated on load.
+- The queue runs **sequentially**, one `POST /api/project-files/:doc` at a time in
+  plan order. Each body carries the selected idea, profile description/languages/
+  layers/skills, research, engine fields and `context.docs` containing every
+  earlier **done** file; `carriedFiles` is displayed per row. Context grows
+  `0 → 4` as verified from the network.
+- Each row has its own `Not started / Queued / Generating… / Done · n chars /
+  Failed` state, a Retry on failure that re-sends only that file, and a
+  Regenerate action. A successful file marks later done files `STALE`; a failed
+  file keeps its previous content and flags it stale. The context rail shows
+  Project (MapPin 14 + Placemarked), profile counts, research, engine, sibling count
+  and the 6,000-char per-file limit.
+- Preview/copy/download are per done file; ZIP/`AGENTS.md` unlock only at 5/5.
+  The pack pill distinguishes all-template, all-AI and mixed sources. A failure
+  never blocks the remaining rows.
+
+### 10.6 Persistence
+
+`sessionStorage["ideaforge.workspace.v3"]` holds profile (including description,
+languages, layers), engine snapshot, generation, selected project id, research and
+all five document entries. It is written after every meaningful commit and read
+during reducer initialisation, so reload and navigation restore the route/rows/
+placemark; the route is restored to the project when a project is placemarked and
+the user reloads on Atelier/Ideas. The NVIDIA key is **not** in the snapshot (it
+stays in `localStorage` until Forget). Settings shows the real snapshot time,
+project and counts, and `Clear session` removes the snapshot + session id, keeps
+the saved key, and routes to Atelier; the immediate empty-state write is skipped
+so the snapshot really is gone.
+
+### 10.7 Compatibility adapter (removed in fix pass 4)
+
+> Superseded by §11.1: the backend now accepts description-only briefs
+> (`notes` ≥ 10 chars) plus languages/layers, so this adapter was deleted and
+> requests send exactly the user's interests/skills.
+
+The shipped `/api/generate`/`/stream` parser still rejects a body with no
+`interests` **and** no `skills`, although v3 makes description-first briefs valid.
+The client adapts without inventing a category: if nothing else is chosen it uses
+interest words already present in the user's description (from the canonical
+interest pool), falling back to the neutral `software` token only to pass
+the legacy validator. The description remains the real brief; this should be
+removed when the parser accepts notes-only requests.
+
+### 10.8 Verification
+
+- `tsc --noEmit` 0; `npm run check` **29/29**; `npm run build` success —
+  CSS 119.19 kB (gzip 17.90), JS 362.60 kB (gzip 108.55).
+- Deterministic v3 probe (`.design-review/v3/verify.mjs`, :5199 → :5099):
+  **61/61**, covering four bands/12 languages/8 layers, real SSE fallback end to
+  end, mocked SSE reasoning/slots/phase rail/elapsed/cancel, three genre classes,
+  placemark → project header/brief/stack, five ordered per-file posts with context
+  `[0,1,2,3,4]`, per-file failure + Retry + later `STALE`, ZIP/handoff 5/5,
+  reload persistence and route, Settings clear-session, six-width overflow and a
+  keyboard-only journey. Console clean in every context.
+- Single live probe on :5173 (permitted once): reached Ideas and completed in
+  **573 ms** as `TEMPLATE FALLBACK · deterministic`; the provider was unavailable
+  for this run, so real reasoning was not observable. The mocked probe proves the
+  console/phase/slot/cancel rendering against the exact event contract.
+- Screenshots: `.design-review/v3/final-atelier-1440-top.png`,
+  `final-atelier-1440-stack.png`, `final-atelier-1440-logic.png`,
+  `final-atelier-390-top.png`, `final-atelier-390-stack.png`,
+  `final-composer-1440.png`, `final-composer-390.png`, `ideas-1440.png`,
+  `ideas-390.png`, `project-1440.png`, `project-390.png`,
+  `documents-1440.png`, `documents-390.png`, `settings-cleared.png`,
+  `live-*.png`.
+
+### 10.9 Known deviations / notes for QA
+
+- The deterministic fallback stream can complete before the composer is visible;
+  no artificial minimum delay was added. Only real phase/slot events move the UI.
+- Description-only generation uses the compatibility adapter in §10.7.
+- At the 1024–1199 breakpoint the Atelier rail stays hidden (v2 D10) and the
+  in-flow RunStrip is used; ≥1200 shows the rail card.
+- `scripts/frontend-test.mjs` was not edited (QA said it will be rewritten). It
+  still targets v2 mode switches, the old Practice band and the v2 sheet action;
+  QA should replace those with the v3 selectors above rather than patching them
+  piecemeal.
 
 
+
+
+
+---
+
+## 11. Fix pass 4 — state honesty, contrast, vocabulary, density
+
+Inputs: `16-ATELIER-V3-REVIEW.md` D1–D10 and `17-ATELIER-V3-QA.md` A1/A2/M1–M5.
+No backend, `.env*` or `scripts/frontend-test.mjs` edits; no new dependencies.
+
+### 11.1 Blocking defects
+
+- **D1 stale Documents (fixed).** `docs/stale-all` is now dispatched from
+  `handleProfileChange` and `handleEngineChange` whenever any generated document
+  has content, so changing the description/languages/layers/difficulty **or any
+  engine parameter** marks every generated document `stale`. The queue head reads
+  `5 of 5 done · 5 stale`, a neutral band says “Pack generated from an earlier
+  brief or engine…”, each row carries `STALE` + `Re-run`, and the request bar
+  offers `Re-run stale`. ZIP stays available but is labelled
+  `Download all (ZIP) · includes stale files`; the AGENTS handoff carries the same
+  warning. `Re-run stale` sends exactly the stale files and clears their state on
+  success. The existing later-file-on-PLAN rule is unchanged.
+- **D2 cancel (fixed).** `stream/cancel` is now a terminal `cancelled` state,
+  distinct from `error`. With no previous run: h1 `Composition cancelled`, an
+  **info** Notice “Generation cancelled — nothing was saved. Your brief and stack
+  are untouched.”, Try again / Edit the brief; no red failure. Cancel also guards
+  on `controller.signal.aborted` so a closed/aborted mock body can never overwrite
+  the neutral state with an error. With a previous completed run, cancel restores
+  that board (three sheets) and shows no error.
+- **A1 contrast (fixed).** New `--ink-on-stone-muted: #4f5850` (computed 4.9:1 on
+  `--stone`) replaces muted ink for the description counter, composition/chosen
+  labels, all layer rows and the rest of the stone-rendered small text (hints,
+  genre meta, slot captions, document summaries). A 162-element sweep of visible
+  ≤13px text on stone reports **0 WCAG AA violations, minimum 4.9:1**.
+- **A2 vocabulary (fixed).** Layers are now exactly `Frontend · Backend ·
+  Database · AI/ML · Mobile · Cloud · DevOps · Testing & Design` (ids, visible
+  names and request values identical; grouped BUILD/SPECIALISE/OPERATE with the
+  original ordinals). Languages are the requested 12 in canonical order with
+  **PHP restored** and HTML/CSS removed from the language picker:
+  Python, JavaScript, TypeScript, Java, C++, C#, Go, Rust, PHP, Kotlin, Swift,
+  SQL — grouped WEB/GENERAL/SYSTEMS/MOBILE/DATA. The request body was captured
+  with all eight layer values and `languages: ["PHP"]`.
+
+### 11.2 Also fixed
+
+- **Density:** §02 is side-by-side on desktop (languages left, eight layers as a
+  two-column grid), chips are 32px (44 coarse), layer rows 40px (44 coarse/mobile),
+  tool disclosure collapsed and disabled copy honest, section rhythm tightened.
+  Atelier default height at 1440 is now **3,977 px** (was **4,948 px**; review
+  target ≤4,000; v2 was 3,584). 1024/768/390 keep all controls; the layer row
+  `Testing & Design` spans the grid instead of wrapping.
+- Zero-selection tools row now reads `Specific tools · choose a layer to narrow
+  the tools`, is `aria-disabled`/disabled, and never says “54 implied”.
+- `#if-description` gets `aria-invalid` + `aria-errormessage` and the exact
+  validation copy when Generate is pressed with an empty brief; description
+  threshold aligns with the backend (≥10 chars, or interests/stack).
+- Thinking console body is `role="log" aria-live="off"` with its label.
+- Settings `Clear session` shows the restored **“Session cleared”** toast.
+- Genre balance: shared min-height gives 520/520/560 px at 1440 (7.7% spread,
+  target 15%) and 840/840/840 at 390; no content hidden.
+- Project §04 with no composition renders one honest line + “Choose languages at
+  the Atelier” link instead of three dead rows.
+- READY/DONE unified to “done”; receipt elapsed <100 ms prints `instant`.
+- Copy deck aligned: hero “Describe it. Watch it think.” + new lead; §02 lead;
+  GenerateBar hint; Documents h1 “Project documents”; row action `Re-run`;
+  BriefIndex 4 rows; RunCard 6 rows (Description/Stack/Horizon/Difficulty/Engine/
+  Sheets) and readiness copy; CompositionSummary 3 counts + chosen lists + Clear
+  composition.
+- Generation no longer injects synthetic interest words; description-only bodies
+  send `interests: []`, the real `notes`, languages/layers and derived skills.
+
+### 11.3 Verification
+
+- `tsc --noEmit` 0; `npm run check` **29/29**; `npm run build` success —
+  CSS 125.05 kB (gzip 18.75), JS 366.54 kB (gzip 109.41).
+- `.design-review/fixpass4/verify4.mjs` (:5199 → :5099): **40/40** — structure,
+  layers/languages, page height, 162-element contrast sweep, aria-invalid,
+  description-only body with real layer values, genre heights, both cancel paths,
+  five sequential document requests with `[0,1,2,3,4]` context growth,
+  profile-change stale (5 rows/banner/ZIP/handoff), stale re-run (5 requests,
+  context regrowth) and engine-change stale.
+- `.design-review/fixpass4/regression.mjs`: **35/35** — six widths × four views no
+  overflow, key vault save/masked reload/Forget/no DOM leak, persistence reload
+  with five documents, keyboard-only Generate + placemark, reduced motion, clean
+  consoles.
+- Evidence: `atelier-1440.png`, `atelier-1440-full.png`, `documents-stale.png`,
+  `documents-stale-engine.png`, `documents-stale-cleared.png`,
+  `cancel-neutral.png`, `ideas-390.png`, plus `verify.json` / `regression.json`.
+
+### 11.4 Final gate fix — QA §11–14
+
+- **R1:** ≤767px `.if-langchip` is 44×44 (min-width and min-height), layer rows/tool chips/
+  tools disclosure are 44px; coarse-pointer tablets also get 44px rows. Measured at
+  390/360: chips `44×44`, rows 44, tools 44; 768 coarse rows 44.
+- **R2:** 768–1023px GenerateBar hint is hidden and summary/loading/error text truncates on
+  one line (never hidden). Measured bar: 1440/1280/1024/768 = **74px**, 390/360 = **66px**;
+  768 loading state also 74px with visible status.
+- **R3:** description field: 140px at 1440/1280, **120px at 1024/768**, 104px at 390/360.
+- **R4:** cancel Notice keeps the outcome sentence once (no duplicated title).
+- Verification: tsc 0, `npm run check` 29/29, build success (CSS 125.96kB/18.88 gzip);
+  gate measurements 33/33, regression 35/35, no overflow at six widths.
+- Evidence: `.design-review/fixpass4/gate.mjs`, `gate.json`.

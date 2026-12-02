@@ -52,6 +52,10 @@ export interface GenerateInput {
   duration_weeks: number;
   count: number;
   notes?: string;
+  /** Languages/frameworks the student wants to build with (Atelier v3). */
+  languages?: string[];
+  /** Full-stack layers the student wants to use, e.g. Frontend, Database (Atelier v3). */
+  layers?: string[];
 }
 
 /** Idea as delivered to the browser — raw score stripped, fit explained by name. */

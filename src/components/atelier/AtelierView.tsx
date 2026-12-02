@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import AtelierHero from "./AtelierHero";
 import AtelierIndex from "./AtelierIndex";
 import BriefIndex from "./BriefIndex";
+import CompositionSummary from "./CompositionSummary";
 import EngineContract from "./EngineContract";
 import EngineControls from "./EngineControls";
 import EngineStatusBand from "./EngineStatusBand";
@@ -10,14 +11,15 @@ import GenerateBar from "./GenerateBar";
 import GenerationReceipt from "./GenerationReceipt";
 import InterestComposer from "./InterestComposer";
 import KeyVault from "./KeyVault";
+import LanguagePicker from "./LanguagePicker";
+import LayerStack from "./LayerStack";
 import LogicPipeline, { PipelineIndex, pipelineStatuses } from "./LogicPipeline";
 import ModelDeck from "./ModelDeck";
-import NotesBrief from "./NotesBrief";
 import PreferenceControls from "./PreferenceControls";
+import ProjectDescription from "./ProjectDescription";
 import RunCard, { type EngineBandState } from "./RunCard";
 import ScopePresets from "./ScopePresets";
-import SkillSummary from "./SkillSummary";
-import TechPalette from "./TechPalette";
+import SpecificTools from "./SpecificTools";
 import Button from "@/components/shared/Button";
 import SectionRule from "@/components/shared/SectionRule";
 import { verifyKey } from "@/lib/api";
@@ -25,20 +27,23 @@ import { difficultyLabel, weeksLabel } from "@/lib/format";
 import { displayModelShort, isValidNvidiaKey, modelLabel } from "@/lib/models";
 import { INITIAL_KEY_TEST, keyTail, type KeyTestState, type StoredNvidiaKey } from "@/lib/nvidia";
 import { isPresetNote, type ScopePreset } from "@/lib/scope";
-import { TECH_TOTAL } from "@/lib/tech";
 import {
-  effectiveProfile,
   type Async,
   type EngineSettings,
   type GenerationState,
-  type GenMode,
   type ModelCatalogue,
   type Profile,
 } from "@/lib/workspace";
 
 function validate(profile: Profile): string | null {
-  if (profile.interests.length === 0 && profile.skills.length === 0) {
-    return "Add at least one interest or select at least one technology before generating.";
+  const hasBrief =
+    profile.notes.trim().length >= 10 ||
+    profile.interests.length > 0 ||
+    profile.skills.length > 0 ||
+    profile.languages.length > 0 ||
+    profile.layers.length > 0;
+  if (!hasBrief) {
+    return "Write a project description or add at least one interest before generating.";
   }
   return null;
 }
@@ -99,6 +104,7 @@ export default function AtelierView({
   onRetryModels,
   onGenerate,
   onRegenerate,
+  onViewStream,
 }: {
   profile: Profile;
   engine: EngineSettings;
@@ -114,10 +120,10 @@ export default function AtelierView({
   onRetryModels: () => void;
   onGenerate: (profile: Profile) => void;
   onRegenerate: () => void;
+  onViewStream: () => void;
 }) {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [presetStatus, setPresetStatus] = useState("");
-  const [practiceStatus, setPracticeStatus] = useState("");
   const [draft, setDraft] = useState(storedKey?.key ?? "");
   const [revealed, setRevealed] = useState(false);
   const [test, setTest] = useState<KeyTestState>(INITIAL_KEY_TEST);
@@ -125,8 +131,6 @@ export default function AtelierView({
     if (typeof window === "undefined") return true;
     return window.matchMedia("(min-width: 768px)").matches;
   });
-  // D4: Logic starts collapsed on the first visit (the fold row summarises it)
-  // and the choice is remembered for the session, not forever.
   const [logicOpen, setLogicOpen] = useState(() => {
     if (typeof window === "undefined") return false;
     try {
@@ -135,27 +139,19 @@ export default function AtelierView({
       return false;
     }
   });
-  const [practiceHeadingFocus, setPracticeHeadingFocus] = useState(0);
 
-  const customized = profile.mode === "customized";
   const pending = generation.status === "loading";
-  const effective = effectiveProfile(profile);
 
   useEffect(() => {
     if (storedKey) setDraft(storedKey.key);
   }, [storedKey]);
 
   useEffect(() => {
-    if (practiceHeadingFocus === 0) return;
-    document.getElementById("if-atelier-practice-heading")?.focus();
-  }, [practiceHeadingFocus]);
-
-  useEffect(() => {
     try {
       if (logicOpen) window.sessionStorage.setItem(LOGIC_SESSION_KEY, "1");
       else window.sessionStorage.removeItem(LOGIC_SESSION_KEY);
     } catch {
-      /* session storage unavailable: the fold still works, it just is not remembered */
+      /* session storage unavailable: disclosure still works */
     }
   }, [logicOpen]);
 
@@ -164,25 +160,17 @@ export default function AtelierView({
     onChange(next);
   }
 
-  function changeMode(mode: GenMode): void {
-    setValidationError(null);
-    onChange({ ...profile, mode });
-    setPracticeStatus(mode === "automatic" ? "Mode: Automatic." : "Mode: Customized.");
-  }
-
   function handleGenerate(): void {
     if (pending) return;
-    const problem = validate(effective);
+    const problem = validate(profile);
     setValidationError(problem);
     if (problem) {
-      // The bar owns the single role="alert"; the field itself is marked invalid
-      // through aria-invalid/aria-describedby and receives focus for correction.
       window.requestAnimationFrame(() => {
-        document.getElementById("if-interests")?.focus();
+        document.getElementById("if-description")?.focus();
       });
       return;
     }
-    onGenerate(effective);
+    onGenerate(profile);
   }
 
   function applyPreset(preset: ScopePreset): void {
@@ -192,36 +180,21 @@ export default function AtelierView({
       duration_weeks: preset.weeks,
     };
     let announcement = `Preset applied: ${preset.label} — ${preset.weeks} weeks, ${preset.difficulty}.`;
-    if (profile.mode === "automatic") {
-      next = { ...next, mode: "customized" };
-      announcement += " Switched to Customized.";
-    }
     if (profile.notes.trim().length === 0 || isPresetNote(profile.notes)) {
       next = { ...next, notes: preset.note };
-      announcement += " Suggested note added — edit freely.";
+      announcement += " Suggested description added — edit freely.";
     } else {
-      announcement += " Your notes were kept.";
+      announcement += " Your description was kept.";
     }
     setPresetStatus(announcement);
     update(next);
-  }
-
-  function chooseStack(): void {
-    onChange({ ...profile, mode: "customized" });
-    setPracticeStatus("Customized mode: choose a stack and constraints.");
-    setPracticeHeadingFocus((tick) => tick + 1);
   }
 
   async function runKeyTest(): Promise<void> {
     const draftValid = isValidNvidiaKey(draft);
     const testedKey = draftValid ? draft.trim() : storedKey?.key;
     if (!testedKey) return;
-    setTest({
-      ...INITIAL_KEY_TEST,
-      status: "testing",
-      testedKey,
-      testedModel: engine.model,
-    });
+    setTest({ ...INITIAL_KEY_TEST, status: "testing", testedKey, testedModel: engine.model });
     const result = await verifyKey(testedKey, engine.model);
     if (result.kind === "valid") {
       setTest({
@@ -236,32 +209,13 @@ export default function AtelierView({
       });
       return;
     }
-    if (result.kind === "invalid_key") {
-      setTest({
-        ...INITIAL_KEY_TEST,
-        status: "invalid",
-        message: "NVIDIA rejected this key (invalid_key). Check it and try again.",
-        testedKey,
-        testedModel: engine.model,
-        testedTail: keyTail(testedKey),
-      });
-      return;
-    }
-    if (result.kind === "model_unavailable") {
-      setTest({
-        ...INITIAL_KEY_TEST,
-        status: "invalid",
-        message: result.message,
-        testedKey,
-        testedModel: engine.model,
-        testedTail: keyTail(testedKey),
-      });
-      return;
-    }
     setTest({
       ...INITIAL_KEY_TEST,
-      status: "unreachable",
-      message: result.message,
+      status: result.kind === "invalid_key" || result.kind === "model_unavailable" ? "invalid" : "unreachable",
+      message:
+        result.kind === "invalid_key"
+          ? "NVIDIA rejected this key (invalid_key). Check it and try again."
+          : result.message,
       testedKey,
       testedModel: engine.model,
       testedTail: keyTail(testedKey),
@@ -270,7 +224,6 @@ export default function AtelierView({
 
   function handleDraftChange(next: string): void {
     setDraft(next);
-    // A test result belongs to the exact key it tested; any edit returns to untouched.
     if (test.status !== "idle") setTest(INITIAL_KEY_TEST);
   }
 
@@ -287,8 +240,6 @@ export default function AtelierView({
   }
 
   function handleEngineChange(next: EngineSettings): void {
-    // A verification result belongs to the model it tested: changing the model
-    // returns the test to untouched so the plate can never claim it still holds.
     if (next.model !== engine.model && test.status !== "idle") setTest(INITIAL_KEY_TEST);
     onEngineChange(next);
   }
@@ -309,12 +260,11 @@ export default function AtelierView({
   const modelShort = displayModelShort(engine.model);
   const currentModelLabel =
     models.status === "ready"
-      ? (models.data.models.find((model) => model.id === engine.model)?.label ??
-        modelLabel(engine.model))
+      ? (models.data.models.find((model) => model.id === engine.model)?.label ?? modelLabel(engine.model))
       : modelLabel(engine.model);
   const statuses = pipelineStatuses(generation);
-  const summary = `3 sheets · ${difficultyLabel(effective.difficulty)} · ${weeksLabel(
-    effective.duration_weeks,
+  const summary = `3 sheets · ${difficultyLabel(profile.difficulty)} · ${weeksLabel(
+    profile.duration_weeks,
   )} · ${modelShort}`;
   const logicSummary =
     generation.status === "ready"
@@ -324,77 +274,31 @@ export default function AtelierView({
         : "5 steps · no run yet";
 
   return (
-    <div className="if-view if-atelier">
+    <div className="if-view if-atelier if-atelier--v3">
       <div className="if-atelier__frame">
         <div className="if-atelier__main">
-          <AtelierHero mode={profile.mode} onModeChange={changeMode} />
-          <AtelierIndex mode={profile.mode} />
+          <AtelierHero />
+          <AtelierIndex />
 
-          <SectionRule
-            id="if-atelier-brief"
-            numeral="01"
-            title="Brief"
-            margin={<BriefIndex profile={profile} />}
-          >
+          <SectionRule id="if-atelier-brief" numeral="01" title="Brief" margin={<BriefIndex profile={profile} />}>
             <p className="if-section__lead">
-              A brief is the only thing the engine reads: interests, a stack and the scope you can defend.
+              Write the project first. A brief is the only thing the engine reads: your description,
+              interests, a stack and the scope you can defend.
             </p>
             <div className="if-atelier__briefbody">
+              <ProjectDescription
+                value={profile.notes}
+                error={validationError}
+                onChange={(notes) => update({ ...profile, notes })}
+              />
               <InterestComposer
                 value={profile.interests}
                 error={validationError}
                 onChange={(interests) => update({ ...profile, interests })}
               />
-              <ScopePresets profile={profile} onApply={applyPreset} />
-              <NotesBrief value={profile.notes} onChange={(notes) => update({ ...profile, notes })} />
-              {!customized ? (
-                <div className="if-autostack">
-                  <span className="if-plate">STACK</span>
-                  <p className="if-autostack__text">
-                    Automatic — the engine chooses from all {TECH_TOTAL} technologies; medium,
-                    12 weeks.
-                  </p>
-                  <Button variant="secondary" size="sm" onClick={chooseStack}>
-                    Choose stack &amp; constraints
-                  </Button>
-                </div>
-              ) : null}
-              <p className="if-sr-only" role="status">
-                {presetStatus}
-              </p>
-            </div>
-          </SectionRule>
-
-          {customized ? (
-            <SectionRule
-              id="if-atelier-practice"
-              numeral="02"
-              title="Practice"
-              margin={
-                <SkillSummary
-                  selected={profile.skills}
-                  onRemove={(skill) =>
-                    update({ ...profile, skills: profile.skills.filter((item) => item !== skill) })
-                  }
-                  onClear={() => update({ ...profile, skills: [] })}
-                />
-              }
-            >
-              <p className="if-section__lead">
-                The stack is evidence — it is matched against every idea and printed in the fit chips.
-              </p>
-              <div className="if-atelier__palette">
-                <TechPalette
-                  selected={profile.skills}
-                  onToggle={(skill) =>
-                    update({
-                      ...profile,
-                      skills: profile.skills.includes(skill)
-                        ? profile.skills.filter((item) => item !== skill)
-                        : [...profile.skills, skill],
-                    })
-                  }
-                />
+              <div className="if-atelier__scope">
+                <p className="if-plate">SCOPE PRESETS</p>
+                <ScopePresets profile={profile} onApply={applyPreset} />
               </div>
               <div className="if-atelier__constraints" id="if-atelier-constraints">
                 <PreferenceControls
@@ -404,18 +308,38 @@ export default function AtelierView({
                 />
               </div>
               <p className="if-sr-only" role="status">
-                {practiceStatus}
+                {presetStatus}
               </p>
-            </SectionRule>
-          ) : (
-            <p className="if-sr-only" role="status">
-              {practiceStatus}
+            </div>
+          </SectionRule>
+
+          <SectionRule
+            id="if-atelier-stack"
+            numeral="02"
+            title="Stack"
+            margin={<CompositionSummary profile={profile} onChange={onChange} />}
+          >
+            <p className="if-section__lead">
+              Languages are the material; layers are the structure. Both shape every idea; the
+              optional tools list is what the fit chips match.
             </p>
-          )}
+            <div className="if-atelier__compose">
+              <LanguagePicker
+                value={profile.languages}
+                onChange={(languages) => update({ ...profile, languages })}
+              />
+              <LayerStack value={profile.layers} onChange={(layers) => update({ ...profile, layers })} />
+            </div>
+            <SpecificTools
+              layers={profile.layers}
+              value={profile.skills}
+              onChange={(skills) => update({ ...profile, skills })}
+            />
+          </SectionRule>
 
           <SectionRule
             id="if-atelier-engine"
-            numeral={customized ? "03" : "02"}
+            numeral="03"
             title="Engine"
             margin={<EngineContract engine={engine} profile={profile} />}
           >
@@ -464,7 +388,7 @@ export default function AtelierView({
 
           <SectionRule
             id="if-atelier-logic"
-            numeral={customized ? "04" : "03"}
+            numeral="04"
             title="Logic"
             margin={<PipelineIndex statuses={statuses} />}
           >
@@ -485,7 +409,7 @@ export default function AtelierView({
               hidden={!logicOpen}
             >
               <LogicPipeline
-                profile={effective}
+                profile={profile}
                 engine={engine}
                 keyStored={storedKey !== null}
                 generation={generation}
@@ -497,7 +421,7 @@ export default function AtelierView({
 
           <RunCard
             variant="strip"
-            profile={effective}
+            profile={profile}
             engine={engine}
             modelLabel={currentModelLabel}
             band={band}
@@ -510,7 +434,7 @@ export default function AtelierView({
         <div className="if-atelier__rail">
           <RunCard
             variant="card"
-            profile={effective}
+            profile={profile}
             engine={engine}
             modelLabel={currentModelLabel}
             band={band}
@@ -526,6 +450,7 @@ export default function AtelierView({
         error={validationError ?? generationError?.message ?? null}
         summary={summary}
         onGenerate={handleGenerate}
+        onViewStream={onViewStream}
       />
     </div>
   );

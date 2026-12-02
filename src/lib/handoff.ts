@@ -28,15 +28,26 @@ export function buildAgentHandoff(idea: ClientIdea, files: ProjectFiles, profile
 
   lines.push("## Profile used");
   lines.push("");
-  lines.push(`- **Generation mode:** ${profile.mode}`);
   lines.push(
     `- **Interests:** ${profile.interests.length > 0 ? profile.interests.join(", ") : "none provided"}`,
+  );
+  lines.push(
+    `- **Languages:** ${profile.languages.length > 0 ? profile.languages.join(", ") : "none chosen"}`,
+  );
+  lines.push(
+    `- **Layers:** ${profile.layers.length > 0 ? profile.layers.join(", ") : "none chosen"}`,
   );
   lines.push(
     `- **Technologies:** ${profile.skills.length > 0 ? profile.skills.join(", ") : "none selected"}`,
   );
   lines.push(`- **Target difficulty:** ${difficultyLabel(profile.difficulty)}`);
   lines.push(`- **Available time:** ${weeksLabel(profile.duration_weeks)}`);
+  if (profile.notes.trim().length > 0) {
+    lines.push("");
+    lines.push("## Project description (passed verbatim)");
+    lines.push("");
+    lines.push(profile.notes.trim());
+  }
   lines.push("");
 
   lines.push("## Document pack");

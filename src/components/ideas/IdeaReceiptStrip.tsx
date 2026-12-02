@@ -37,7 +37,11 @@ export default function IdeaReceiptStrip({ result }: { result: GeneratedResult }
       <div className="if-receiptstrip__cell">
         <span className="if-receiptstrip__label">TIME</span>
         <span className="if-receiptstrip__value if-receiptstrip__tabular">
-          {receipt ? `${receipt.elapsed_ms.toLocaleString("en-US")} ms` : "—"}
+          {receipt
+            ? receipt.elapsed_ms < 100
+              ? "instant"
+              : `${receipt.elapsed_ms.toLocaleString("en-US")} ms`
+            : "—"}
         </span>
       </div>
     </div>

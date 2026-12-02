@@ -1,25 +1,28 @@
-import IdeaSheet from "./IdeaSheet";
+import IdeaSheet, { type Genre } from "./IdeaSheet";
 import type { ClientIdea } from "@/lib/types";
 
-/** The ledger spread: three equal sheets separated by hairlines, no cards. */
+const GENRES: Genre[] = ["dossier", "ledger", "build"];
+
+/** The ledger spread: three equal genres, no top pick. */
 export default function IdeaBoard({
   ideas,
   selectedIdeaId,
-  onSelect,
+  onPlacemark,
 }: {
   ideas: ClientIdea[];
   selectedIdeaId: string | null;
-  onSelect: (id: string) => void;
+  onPlacemark: (id: string) => void;
 }) {
   return (
-    <div className="if-ideaboard">
+    <div className="if-ideaboard if-genreboard">
       {ideas.map((idea, index) => (
         <IdeaSheet
           key={idea.id}
           idea={idea}
           rank={index + 1}
-          selected={selectedIdeaId === idea.id}
-          onSelect={onSelect}
+          genre={GENRES[index % GENRES.length]}
+          placed={selectedIdeaId === idea.id}
+          onPlacemark={onPlacemark}
         />
       ))}
     </div>

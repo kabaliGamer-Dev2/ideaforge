@@ -14,7 +14,11 @@ export default function EngineContract({
     { label: "Top-p", value: engine.top_p.toFixed(2) },
     { label: "Max tokens", value: engine.max_tokens.toLocaleString("en-US") },
     { label: "Thinking", value: engine.enable_thinking ? "On" : "Off" },
-    { label: "Notes", value: `${profile.notes.trim().length} chars` },
+    { label: "Description", value: `${profile.notes.trim().length} chars` },
+    {
+      label: "Composition",
+      value: `${profile.languages.length} lang · ${profile.layers.length} layers`,
+    },
   ];
 
   return (

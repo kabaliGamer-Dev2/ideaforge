@@ -33,7 +33,9 @@ export default function GenerationReceipt({ generation }: { generation: Generati
       label: "Elapsed",
       value:
         receipt !== null
-          ? `${receipt.elapsed_ms.toLocaleString("en-US")} ms`
+          ? receipt.elapsed_ms < 100
+            ? "instant"
+            : `${receipt.elapsed_ms.toLocaleString("en-US")} ms`
           : generation.status === "loading"
             ? "Composing…"
             : "—",

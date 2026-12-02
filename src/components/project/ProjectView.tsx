@@ -11,8 +11,8 @@ import type { ClientIdea } from "@/lib/types";
 import type { MentorState, ResearchState, SaveState } from "@/lib/workspace";
 
 /**
- * §01–§08 deep dive on the selected sheet. Sections map only to real payload
- * fields; research and mentor are stations with honest states.
+ * §01–§08 deep dive on the placed sheet. The placemark and the user's own brief
+ * are added; every other section is the v2 deep dive over real payload fields.
  */
 export default function ProjectView({
   idea,
@@ -20,18 +20,26 @@ export default function ProjectView({
   save,
   research,
   mentor,
+  profileNote,
+  languages,
+  layers,
   onSave,
   onRunResearch,
   onAskMentor,
+  onOpenAtelier,
 }: {
   idea: ClientIdea;
   rank: number;
   save: SaveState;
   research: ResearchState;
   mentor: MentorState;
+  profileNote: string | null;
+  languages: string[];
+  layers: string[];
   onSave: () => void;
   onRunResearch: () => void;
   onAskMentor: (message: string) => void;
+  onOpenAtelier: () => void;
 }) {
   const saveStatus: "idle" | "loading" | "ready" | "error" =
     save.status === "loading" && save.clientId === idea.id
@@ -45,16 +53,22 @@ export default function ProjectView({
     save.status === "error" && save.clientId === idea.id ? save.message : null;
 
   return (
-    <div className="if-view if-project">
+    <div className="if-view if-project if-project--v3">
       <ProjectHeader idea={idea} rank={rank} save={save} onSave={onSave} />
-      <ProjectNarrative idea={idea} />
+      <ProjectNarrative idea={idea} profileNote={profileNote} />
 
       <SectionRule id="if-project-features" numeral="03" title="What you build">
         <FeatureLedger features={idea.features} />
       </SectionRule>
 
-      <SectionRule id="if-project-stack" numeral="04" title="Stack">
-        <StackPanel stack={idea.stack} skillsUsed={idea.skills_used} />
+      <SectionRule id="if-project-stack" numeral="04" title="What we’re building with">
+        <StackPanel
+          stack={idea.stack}
+          skillsUsed={idea.skills_used}
+          languages={languages}
+          layers={layers}
+          onOpenAtelier={onOpenAtelier}
+        />
       </SectionRule>
 
       <SectionRule id="if-project-feasibility" numeral="05" title="Feasibility">

@@ -1,5 +1,4 @@
-import { getSessionId } from "@/lib/session";
-import type {
+import { getSessionId } from "@/lib/session";import type {
   ClientIdea,
   MentorIntent,
   MentorMessage,
@@ -7,9 +6,14 @@ import type {
   ResearchDossier,
 } from "@/lib/types";
 import type {
-  GeneratedResult,
+  DocKey,
+  DocSpec,
+} from "@/lib/docs";
+import { LANGUAGE_SPECS, LAYER_SPECS } from "@/lib/tech-v3";
+import type {
   EngineReceipt,
   EngineSettings,
+  GeneratedResult,
   ModelCatalogue,
   Profile,
   Source,
@@ -65,19 +69,48 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     payload = null;
   }
   if (!response.ok || payload === null || payload.ok !== true) {
-    const message =
-      payload?.message ??
-      (response.status === 422 ? VALIDATION_FAILED : REQUEST_FAILED);
+    const message = payload?.message ?? (response.status === 422 ? VALIDATION_FAILED : REQUEST_FAILED);
     throw new ApiError(response.status, message, response.status === 429 || response.status >= 500);
   }
   return payload as T;
 }
 
-/**
- * The engine contract sent with every model-backed request. The visitor's key is
- * included ONLY by the caller that owns a stored key and ONLY for a real request;
- * this helper never persists or logs it.
- */
+/** Effective skills: declared tools + everything the languages/layers imply. */
+export function effectiveSkills(profile: Profile): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (value: string): void => {
+    const key = value.toLowerCase();
+    if (value.trim().length === 0 || seen.has(key)) return;
+    seen.add(key);
+    out.push(value);
+  };
+  profile.languages.forEach((lang) => {
+    const spec = LANGUAGE_SPECS.find((entry) => entry.name.toLowerCase() === lang.toLowerCase());
+    spec?.tools.forEach(add);
+  });
+  profile.layers.forEach((layer) => {
+    const spec = LAYER_SPECS.find((entry) => entry.name.toLowerCase() === layer.toLowerCase());
+    spec?.tools.forEach(add);
+  });
+  profile.skills.forEach(add);
+  return out;
+}
+
+function profileBody(profile: Profile): Record<string, unknown> {
+  return {
+    interests: profile.interests,
+    skills: effectiveSkills(profile),
+    languages: profile.languages,
+    layers: profile.layers,
+    difficulty: profile.difficulty,
+    duration_weeks: profile.duration_weeks,
+    count: 3,
+    user_model: "nvidia",
+    ...(profile.notes.trim().length > 0 ? { notes: profile.notes } : {}),
+  };
+}
+
 function engineBody(engine: EngineSettings, apiKey: string | null): Record<string, unknown> {
   return {
     nvidia_model: engine.model,
@@ -86,18 +119,6 @@ function engineBody(engine: EngineSettings, apiKey: string | null): Record<strin
     max_tokens: engine.max_tokens,
     enable_thinking: engine.enable_thinking,
     ...(apiKey && apiKey.length > 0 ? { nvidia_api_key: apiKey } : {}),
-  };
-}
-
-function profileBody(profile: Profile): Record<string, unknown> {
-  return {
-    interests: profile.interests,
-    skills: profile.skills,
-    difficulty: profile.difficulty,
-    duration_weeks: profile.duration_weeks,
-    count: 3,
-    user_model: "nvidia",
-    ...(profile.notes.trim().length > 0 ? { notes: profile.notes } : {}),
   };
 }
 
@@ -111,6 +132,24 @@ interface GenerateResponse {
   ideas: ClientIdea[];
 }
 
+function resultFromPayload(
+  payload: GenerateResponse,
+  profile: Profile,
+  engine: EngineSettings,
+): GeneratedResult {
+  return {
+    ideas: payload.ideas,
+    source: payload.source,
+    provider: payload.provider ?? null,
+    requestedCount: payload.requested_count ?? 3,
+    returnedCount: payload.returned_count ?? payload.ideas.length,
+    discardedCount: payload.discarded_count ?? 0,
+    profile,
+    engine,
+    receipt: payload.engine,
+  };
+}
+
 export async function generateIdeas(
   profile: Profile,
   engine: EngineSettings,
@@ -121,18 +160,200 @@ export async function generateIdeas(
     ...engineBody(engine, apiKey),
     session_id: getSessionId(),
   });
+  return resultFromPayload(payload, profile, engine);
+}
+
+/** SSE handlers for `/api/generate/stream`. */
+export interface StreamHandlers {
+  onPhase: (stage: string, label: string) => void;
+  onReasoning: (text: string) => void;
+  onContent: (text: string) => void;
+  onSlot: (index: 0 | 1 | 2, state: "waiting" | "composing" | "ready") => void;
+  onError: (message: string, code: number) => void;
+}
+
+/**
+ * POST/SSE streaming generation. Parses the named SSE frames manually because
+ * EventSource cannot POST. The caller owns the AbortController (Cancel).
+ */
+export async function streamIdeas(
+  profile: Profile,
+  engine: EngineSettings,
+  apiKey: string | null,
+  handlers: StreamHandlers,
+  signal: AbortSignal,
+): Promise<GeneratedResult> {
+  let response: Response;
+  try {
+    response = await fetch("/api/generate/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({
+        ...profileBody(profile),
+        ...engineBody(engine, apiKey),
+        session_id: getSessionId(),
+      }),
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError(0, "Could not reach the server. Check the connection and try again.", true);
+  }
+  if (!response.ok) {
+    let message = REQUEST_FAILED;
+    try {
+      const payload = (await response.json()) as { message?: string };
+      if (typeof payload.message === "string") message = payload.message;
+    } catch {
+      /* keep generic message */
+    }
+    throw new ApiError(response.status, message, response.status === 429 || response.status >= 500);
+  }
+  if (!response.body) {
+    throw new ApiError(0, "The stream could not be opened.", true);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let done: GenerateResponse | null = null;
+  let streamError: { message: string; code: number } | null = null;
+
+  const dispatchBlock = (block: string): void => {
+    const lines = block.split("\n");
+    let event = "message";
+    let data = "";
+    for (const line of lines) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data += line.slice(5).trim();
+    }
+    if (data.length === 0) return;
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    switch (event) {
+      case "phase":
+        handlers.onPhase(String(payload.stage ?? ""), String(payload.label ?? ""));
+        break;
+      case "reasoning":
+        if (typeof payload.text === "string") handlers.onReasoning(payload.text);
+        break;
+      case "content":
+        if (typeof payload.text === "string") handlers.onContent(payload.text);
+        break;
+      case "slot": {
+        const index = Number(payload.index);
+        const state = String(payload.state);
+        if ((index === 0 || index === 1 || index === 2) && (state === "waiting" || state === "composing" || state === "ready")) {
+          handlers.onSlot(index, state);
+        }
+        break;
+      }
+      case "done":
+        done = payload as unknown as GenerateResponse;
+        break;
+      case "error": {
+        const message = typeof payload.message === "string" ? payload.message : "Generation failed.";
+        const code = typeof payload.code === "number" ? payload.code : 0;
+        streamError = { message, code };
+        handlers.onError(message, code);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  while (true) {
+    const { value, done: finished } = await reader.read();
+    if (finished) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      if (part.trim().length > 0) dispatchBlock(part);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim().length > 0) dispatchBlock(buffer);
+
+  if (done !== null) return resultFromPayload(done, profile, engine);
+  const failure = streamError as { message: string; code: number } | null;
+  if (failure !== null) {
+    throw new ApiError(failure.code, failure.message, false);
+  }
+  throw new ApiError(0, "The stream ended before a result arrived.", true);
+}
+
+export interface DocPlanItem {
+  spec: DocSpec;
+  siblingContextLimit: number;
+}
+
+/** `GET /api/project-files/plan` — the server's ordered document contract. */
+export async function getDocPlan(): Promise<DocPlanItem[]> {
+  let response: Response;
+  try {
+    response = await fetch("/api/project-files/plan");
+  } catch {
+    throw new ApiError(0, "Could not load the document plan.", true);
+  }
+  if (!response.ok) throw new ApiError(response.status, "Could not load the document plan.", true);
+  const payload = (await response.json()) as {
+    ok?: boolean;
+    documents?: DocSpec[];
+    sibling_context_limit?: number;
+  };
+  if (payload.ok !== true || !Array.isArray(payload.documents)) {
+    throw new ApiError(response.status, "The document plan was not valid.", false);
+  }
+  const limit = typeof payload.sibling_context_limit === "number" ? payload.sibling_context_limit : 6000;
+  return payload.documents.map((document) => ({ spec: document, siblingContextLimit: limit }));
+}
+
+export interface DocRequestInput {
+  key: DocKey;
+  idea: ClientIdea;
+  profile: Profile;
+  research: ResearchDossier | undefined;
+  contextDocs: Partial<Record<DocKey, string>>;
+  engine: EngineSettings;
+  apiKey: string | null;
+}
+
+/** One file = one request. Later documents carry the earlier ones as context. */
+export async function generateDocDocument(
+  input: DocRequestInput,
+): Promise<{ content: string; source: Source; provider: string | null }> {
+  const payload = await postJson<{
+    doc: DocSpec;
+    content: string;
+    source: Source;
+    provider: string | null;
+    engine: EngineReceipt;
+  }>(`/api/project-files/${input.key}`, {
+    idea: input.idea,
+    interests: input.profile.interests,
+    skills: effectiveSkills(input.profile),
+    languages: input.profile.languages,
+    layers: input.profile.layers,
+    difficulty: input.profile.difficulty,
+    duration_weeks: input.profile.duration_weeks,
+    ...(input.profile.notes.trim().length > 0 ? { notes: input.profile.notes } : {}),
+    ...(input.research ? { research: input.research } : {}),
+    context: { docs: input.contextDocs },
+    ...engineBody(input.engine, input.apiKey),
+  });
+  if (typeof payload.content !== "string") {
+    throw new ApiError(0, "The document request returned no content.", true);
+  }
   return {
-    ideas: payload.ideas,
+    content: payload.content,
     source: payload.source,
     provider: payload.provider ?? null,
-    requestedCount: payload.requested_count ?? 3,
-    returnedCount: payload.returned_count ?? payload.ideas.length,
-    discardedCount: payload.discarded_count ?? 0,
-    // The request profile/engine are the immutable snapshots for this generation;
-    // later form edits must never change research/files/handoff payloads.
-    profile,
-    engine,
-    receipt: payload.engine,
   };
 }
 
@@ -161,27 +382,6 @@ export async function researchIdea(
     idea,
   });
   return { dossier: payload.dossier, source: payload.source, provider: payload.provider ?? null };
-}
-
-export async function generateProjectFiles(
-  idea: ClientIdea,
-  profile: Profile,
-  engine: EngineSettings,
-  apiKey: string | null,
-  research?: ResearchDossier,
-): Promise<{ files: ProjectFiles; source: Source; provider: string | null }> {
-  const payload = await postJson<{
-    source: Source;
-    provider: string | null;
-    engine: EngineReceipt;
-    files: ProjectFiles;
-  }>("/api/project-files", {
-    ...profileBody(profile),
-    ...engineBody(engine, apiKey),
-    idea,
-    ...(research ? { research } : {}),
-  });
-  return { files: payload.files, source: payload.source, provider: payload.provider ?? null };
 }
 
 export async function askMentor(input: {
@@ -230,21 +430,9 @@ export async function getModels(signal?: AbortSignal): Promise<ModelCatalogue> {
 }
 
 export type VerifyResult =
-  | {
-      kind: "valid";
-      modelsCount: number | null;
-      modelListed: boolean | null;
-      rateLimited: boolean;
-    }
-  | {
-      kind: "invalid_key" | "model_unavailable" | "unreachable" | "invalid_request";
-      message: string;
-    };
+  | { kind: "valid"; modelsCount: number | null; modelListed: boolean | null; rateLimited: boolean }
+  | { kind: "invalid_key" | "model_unavailable" | "unreachable" | "invalid_request"; message: string };
 
-/**
- * Real completion probe (`POST /api/nvidia/verify`). The draft key is used for
- * this call only; the backend never logs or stores it and sets no-store.
- */
 export async function verifyKey(apiKey: string, model: string): Promise<VerifyResult> {
   let response: Response;
   try {
@@ -262,9 +450,7 @@ export async function verifyKey(apiKey: string, model: string): Promise<VerifyRe
   } catch {
     payload = null;
   }
-  if (payload === null) {
-    return { kind: "unreachable", message: "The verification endpoint did not answer." };
-  }
+  if (payload === null) return { kind: "unreachable", message: "The verification endpoint did not answer." };
   if (payload.ok === true) {
     return {
       kind: "valid",
@@ -275,9 +461,7 @@ export async function verifyKey(apiKey: string, model: string): Promise<VerifyRe
   }
   const error = typeof payload.error === "string" ? payload.error : "unreachable";
   const message =
-    typeof payload.message === "string"
-      ? payload.message
-      : "The key could not be verified. Try again.";
+    typeof payload.message === "string" ? payload.message : "The key could not be verified. Try again.";
   if (error === "invalid_key" || error === "model_unavailable" || error === "invalid_request") {
     return { kind: error, message };
   }
@@ -307,3 +491,5 @@ export async function getHealth(signal?: AbortSignal): Promise<Health> {
   if (!response.ok) throw new ApiError(response.status, "Status unavailable.", true);
   return (await response.json()) as Health;
 }
+
+export type { ProjectFiles };

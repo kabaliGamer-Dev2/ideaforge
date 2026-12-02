@@ -1,4 +1,3 @@
-import { scopePresetOf } from "@/lib/scope";
 import { difficultyLabel, weeksLabel } from "@/lib/format";
 import type { EngineSettings, Profile, GenerationState } from "@/lib/workspace";
 
@@ -13,10 +12,8 @@ const BAND_WORD: Record<EngineBandState, string> = {
 };
 
 /**
- * The run's live spec sheet: six real readouts and an honest readiness line.
- * `variant="card"` is the persistent sticky rail ≥1024 (the Atelier's one
- * paper-stacked sheet); `variant="strip"` is the in-flow 4-cell strip <1024.
- * Never fabricates a run id or count — "3 requested" is the only fixed number.
+ * The run's live spec sheet: real readouts and an honest readiness line.
+ * `card` is the persistent sticky rail ≥1200; `strip` is the in-flow summary below.
  */
 export default function RunCard({
   variant,
@@ -37,22 +34,28 @@ export default function RunCard({
   stale: boolean;
   onRegenerate: () => void;
 }) {
-  const preset = scopePresetOf(profile.duration_weeks, profile.difficulty);
-  const scope = preset ? preset.label : profile.mode === "automatic" ? "—" : "Custom";
-  const readiness = generation.status === "loading"
-    ? "Composing…"
-    : generation.status === "error"
-      ? "Run failed — see bar"
-      : profile.interests.length === 0 && profile.skills.length === 0
-        ? "Add one interest or technology"
-        : "Ready to compose";
-  const readinessTone = generation.status === "loading"
-    ? "live"
-    : generation.status === "error"
-      ? "error"
-      : profile.interests.length === 0 && profile.skills.length === 0
-        ? "warning"
-        : "live";
+  const hasBrief =
+    profile.notes.trim().length >= 10 ||
+    profile.interests.length > 0 ||
+    profile.languages.length > 0 ||
+    profile.layers.length > 0 ||
+    profile.skills.length > 0;
+  const readiness =
+    generation.status === "loading"
+      ? "Composing…"
+      : generation.status === "error"
+        ? "Run failed — see bar"
+        : hasBrief
+          ? "Ready to compose"
+          : "Add a description or an interest";
+  const readinessTone =
+    generation.status === "loading"
+      ? "live"
+      : generation.status === "error"
+        ? "error"
+        : hasBrief
+          ? "live"
+          : "warning";
   const modelShort = modelLabel.replace(/^Nemotron\s+\d+\s+/, "");
 
   if (variant === "strip") {
@@ -60,12 +63,14 @@ export default function RunCard({
       <div className="if-runstrip" aria-label="Run summary">
         <div className="if-runstrip__cells">
           <div className="if-runstrip__cell">
-            <span className="if-runstrip__label">Scope</span>
-            <span className="if-runstrip__value">{scope}</span>
+            <span className="if-runstrip__label">Description</span>
+            <span className="if-runstrip__value">{profile.notes.trim().length} / 1,000</span>
           </div>
           <div className="if-runstrip__cell">
-            <span className="if-runstrip__label">Horizon</span>
-            <span className="if-runstrip__value">{weeksLabel(profile.duration_weeks)}</span>
+            <span className="if-runstrip__label">Stack</span>
+            <span className="if-runstrip__value">
+              {profile.languages.length} lang · {profile.layers.length} layers
+            </span>
           </div>
           <div className="if-runstrip__cell">
             <span className="if-runstrip__label">Engine</span>
@@ -77,14 +82,10 @@ export default function RunCard({
           </div>
         </div>
         {stale ? (
-          <div className="if-runstrip__stale">
+          <div className="if-runstrip__stale" role="status">
             <span className="if-plate if-plate--warning">STALE</span>
-            <p className="if-runstrip__stale-text">Profile or engine changed</p>
-            <button
-              type="button"
-              className="if-btn if-btn--secondary if-btn--sm"
-              onClick={onRegenerate}
-            >
+            <p className="if-runstrip__stale-text">Brief or engine changed</p>
+            <button type="button" className="if-btn if-btn--secondary if-btn--sm" onClick={onRegenerate}>
               Regenerate
             </button>
           </div>
@@ -97,9 +98,9 @@ export default function RunCard({
     );
   }
 
-  const rows: Array<{ label: string; value: string }> = [
-    { label: "Mode", value: profile.mode === "automatic" ? "Automatic" : "Customized" },
-    { label: "Scope", value: scope },
+  const rows = [
+    { label: "Description", value: `${profile.notes.trim().length} / 1,000` },
+    { label: "Stack", value: `${profile.languages.length} lang · ${profile.layers.length} layers` },
     { label: "Horizon", value: weeksLabel(profile.duration_weeks) },
     { label: "Difficulty", value: difficultyLabel(profile.difficulty) },
     { label: "Engine", value: BAND_WORD[band] },
@@ -107,11 +108,7 @@ export default function RunCard({
   ];
 
   return (
-    <aside
-      className="if-runcard"
-      aria-label="Run summary"
-      aria-busy={generation.status === "loading"}
-    >
+    <aside className="if-runcard" aria-label="Run summary" aria-busy={generation.status === "loading"}>
       <div className="if-runcard__head">
         <span className="if-plate">RUN</span>
         <span className={`if-lamp if-lamp--${readinessTone}`} aria-hidden="true" />
@@ -136,12 +133,8 @@ export default function RunCard({
         {stale ? (
           <div className="if-runcard__stale" role="status">
             <span className="if-plate if-plate--warning">STALE</span>
-            <p className="if-runcard__stale-text">Profile or engine changed since these sheets</p>
-            <button
-              type="button"
-              className="if-btn if-btn--secondary if-btn--sm"
-              onClick={onRegenerate}
-            >
+            <p className="if-runcard__stale-text">Brief or engine changed since these sheets</p>
+            <button type="button" className="if-btn if-btn--secondary if-btn--sm" onClick={onRegenerate}>
               Regenerate
             </button>
           </div>
