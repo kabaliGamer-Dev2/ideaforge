@@ -1,80 +1,94 @@
+import {
+  NVIDIA_BASE_URL,
+  NVIDIA_DEFAULT_MODEL,
+  clampNumber,
+} from "../src/lib/models.ts";
+
 const PROVIDER_TIMEOUT_MS = 45000;
+// Nemotron Ultra reasons before answering; give NVIDIA room for a 16k-token reply.
+const NVIDIA_TIMEOUT_MS = 150000;
 const RATE_LIMIT_RETRIES = 3;
 const RATE_LIMIT_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 10000;
 const COOLDOWN_RATE_LIMIT_MS = 60_000; // transient 429 -> skip provider for 1 min
 const COOLDOWN_QUOTA_MS = 10 * 60_000; // account exhausted -> skip for 10 min
 
+/** Engine settings supplied by the browser for one request (never persisted server-side). */
+export interface EngineRequest {
+  /** The visitor's own NVIDIA key, already format-checked by the server. */
+  nvidiaApiKey?: string;
+  /** Model requested for the visitor's key. Ignored for the managed key. */
+  model?: string;
+  temperature?: number;
+  topP?: number;
+  maxTokens?: number;
+  thinking?: boolean;
+  /** Legacy field kept for API compatibility; the engine is NVIDIA-only. */
+  prefer?: string;
+}
+
 interface ProviderConfig {
-  name: string;
+  name: "nvidia";
   baseUrl: string;
   apiKey: string;
   model: string;
   maxOutput?: number;
+  temperature?: number;
+  topP?: number;
+  thinking?: boolean;
+  /** True when this provider was configured from the visitor's own key. */
+  userKey?: boolean;
+  timeoutMs?: number;
 }
 
-function providers(userGeminiKey?: string, prefer?: string): ProviderConfig[] {
+function nvidiaSampling(engine: EngineRequest) {
+  return {
+    temperature: clampNumber(engine.temperature, 0, 2, 1),
+    topP: clampNumber(engine.topP, 0, 1, 0.95),
+    thinking: engine.thinking !== false,
+  };
+}
+
+/**
+ * NVIDIA IS THE ONLY PROVIDER. The visitor's saved key goes first; the server's
+ * managed NVIDIA key is the fallback. No Gemini, Groq, Zen or any other provider
+ * is ever mixed in. If both keys are absent/fail, the deterministic template
+ * engine answers (never a different model).
+ */
+function providers(engine: EngineRequest): ProviderConfig[] {
+  const { temperature, topP, thinking } = nvidiaSampling(engine);
   const pool: ProviderConfig[] = [];
 
-  const userKey = userGeminiKey?.trim() ?? "";
+  const userKey = engine.nvidiaApiKey?.trim() ?? "";
+  const managedKey = (process.env.NVIDIA_API_KEY ?? "").trim();
+
   if (userKey.length > 0) {
     pool.push({
-      name: "gemini",
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      name: "nvidia",
+      baseUrl: NVIDIA_BASE_URL,
       apiKey: userKey,
-      model: process.env.GEMINI_MODEL ?? "gemini-2.0-flash",
+      model: engine.model?.trim() || NVIDIA_DEFAULT_MODEL,
+      maxOutput: 16384,
+      temperature,
+      topP,
+      thinking,
+      userKey: true,
+      timeoutMs: NVIDIA_TIMEOUT_MS,
     });
   }
 
-  const groqKey = process.env.LLM_API_KEY ?? "";
-  if (groqKey.length > 0) {
-    pool.push({
-      name: "groq",
-      baseUrl: (process.env.LLM_BASE_URL ?? "https://api.groq.com/openai/v1").replace(/\/$/, ""),
-      apiKey: groqKey,
-      model: process.env.LLM_MODEL ?? "qwen/qwen3.8-27b",
-    });
-  }
-
-  const geminiKey = process.env.GEMINI_API_KEY ?? "";
-  if (geminiKey.length > 0) {
-    pool.push({
-      name: "gemini",
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-      apiKey: geminiKey,
-      model: process.env.GEMINI_MODEL ?? "gemini-2.0-flash",
-    });
-  }
-
-  const nvidiaKey = process.env.NVIDIA_API_KEY ?? "";
-  if (nvidiaKey.length > 0) {
+  // Do not retry the same credential twice when the visitor pasted the managed key.
+  if (managedKey.length > 0 && managedKey !== userKey) {
     pool.push({
       name: "nvidia",
-      baseUrl: "https://integrate.api.nvidia.com/v1",
-      apiKey: nvidiaKey,
-      model: process.env.NVIDIA_MODEL ?? "nvidia/nemotron-3-super-120b-a12b",
-    });
-  }
-
-  const zenKey = process.env.ZEN_API_KEY ?? "";
-  if (zenKey.length > 0) {
-    pool.push({
-      name: "zen",
-      baseUrl: (process.env.ZEN_BASE_URL ?? "https://opencode.ai/zen/v1").replace(/\/$/, ""),
-      apiKey: zenKey,
-      model: process.env.ZEN_MODEL ?? "mimo-v2.5-free",
-      maxOutput: 8192,
-    });
-  }
-
-  // Order by user preference ("auto" keeps insertion order — groq first, zen last).
-  const rank: Record<string, number> = { zen: 0, gemini: 1, nvidia: 2, groq: 3 };
-  const preferred = prefer === "zen" || prefer === "gemini" || prefer === "nvidia" ? prefer : null;
-  if (preferred) {
-    pool.sort((a, b) => {
-      const ar = a.name === preferred ? -1 : rank[a.name] ?? 9;
-      const br = b.name === preferred ? -1 : rank[b.name] ?? 9;
-      return ar - br;
+      baseUrl: NVIDIA_BASE_URL,
+      apiKey: managedKey,
+      model: process.env.NVIDIA_MODEL?.trim() || NVIDIA_DEFAULT_MODEL,
+      maxOutput: 16384,
+      temperature,
+      topP,
+      thinking,
+      timeoutMs: NVIDIA_TIMEOUT_MS,
     });
   }
 
@@ -88,8 +102,8 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-// Serialize LLM calls: free-tier keys are rate-limited per minute, and parallel
-// clicks (generate + research + files in quick succession) exhaust the window.
+// Serialize LLM calls: a single key has per-minute limits, and parallel clicks
+// (generate + research + files in quick succession) exhaust the window.
 let tail: Promise<unknown> = Promise.resolve();
 function serialized<T>(fn: () => Promise<T>): Promise<T> {
   const run = tail.then(fn, fn);
@@ -97,40 +111,62 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// Per-provider cooldown memory: a provider that just rate-limited is skipped
+// Per-credential cooldown memory: a key that just rate-limited is skipped
 // instantly for the rest of its window instead of burning retry backoff.
 const cooldownUntil = new Map<string, number>();
 
-function providerOnCooldown(baseUrl: string): boolean {
-  const until = cooldownUntil.get(baseUrl);
+function cooldownKey(p: ProviderConfig): string {
+  return `${p.baseUrl}#${p.userKey ? "user" : "managed"}`;
+}
+
+function providerOnCooldown(p: ProviderConfig): boolean {
+  const until = cooldownUntil.get(cooldownKey(p));
   if (until === undefined) return false;
   if (Date.now() >= until) {
-    cooldownUntil.delete(baseUrl);
+    cooldownUntil.delete(cooldownKey(p));
     return false;
   }
   return true;
 }
 
-async function callProvider(p: ProviderConfig, system: string, user: string, maxTokens = 4096): Promise<{ text: string } | { error: string }> {
-  if (providerOnCooldown(p.baseUrl)) return { error: "rate_limited" };
+interface ProviderReply {
+  text: string;
+  provider: string;
+  model: string;
+  elapsedMs: number;
+  /** "user" when the visitor's key produced this reply, "managed" for the server key. */
+  keySource: "user" | "managed";
+}
+
+async function callProvider(
+  p: ProviderConfig,
+  system: string,
+  user: string,
+  engineMaxTokens: number,
+): Promise<ProviderReply | { error: string }> {
+  if (providerOnCooldown(p)) return { error: "rate_limited" };
+  const startedAt = Date.now();
   for (let attempt = 0; attempt <= RATE_LIMIT_RETRIES; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), p.timeoutMs ?? PROVIDER_TIMEOUT_MS);
     try {
-      const tokenLimit = Math.min(maxTokens, p.maxOutput ?? 16384);
+      const tokenLimit = Math.max(1, Math.min(engineMaxTokens, p.maxOutput ?? 16384));
       const body: Record<string, unknown> = {
         model: p.model,
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },
         ],
-        temperature: 0.6,
+        temperature: p.temperature ?? 1,
         max_tokens: tokenLimit,
-        top_p: 0.95,
+        top_p: p.topP ?? 0.95,
         stream: false,
       };
-      if (p.name === "nvidia") {
-        body.extra_body = { chat_template_kwargs: { enable_thinking: true } };
+      // NVIDIA Nemotron reasoning: the REST API rejects OpenAI's SDK-only `extra_body`
+      // envelope ("Unsupported parameter(s): extra_body"); chat_template_kwargs must be
+      // sent at the top level of the JSON body. The reply then carries reasoning_content.
+      if (p.thinking !== false) {
+        body.chat_template_kwargs = { enable_thinking: true };
       }
       const res = await fetch(`${p.baseUrl}/chat/completions`, {
         method: "POST",
@@ -146,8 +182,8 @@ async function callProvider(p: ProviderConfig, system: string, user: string, max
         const errBody = await res.text().catch(() => "");
         if (QUOTA_PATTERNS.test(errBody)) {
           // Account-level exhaustion (free usage cap, empty credits) — skip
-          // retries, remember it, and let the next provider take over.
-          cooldownUntil.set(p.baseUrl, Date.now() + COOLDOWN_QUOTA_MS);
+          // retries, remember it, and let the next credential take over.
+          cooldownUntil.set(cooldownKey(p), Date.now() + COOLDOWN_QUOTA_MS);
           return { error: res.status === 429 ? "http_429_quota" : "http_unauthorized" };
         }
         if (attempt < RATE_LIMIT_RETRIES && res.status !== 401 && res.status !== 403) {
@@ -156,19 +192,32 @@ async function callProvider(p: ProviderConfig, system: string, user: string, max
           await sleep(Math.min(MAX_BACKOFF_MS, base) + Math.random() * 400);
           continue;
         }
-        cooldownUntil.set(p.baseUrl, Date.now() + COOLDOWN_RATE_LIMIT_MS);
+        cooldownUntil.set(cooldownKey(p), Date.now() + COOLDOWN_RATE_LIMIT_MS);
         return { error: `http_${res.status}` };
       }
-      if (!res.ok) return { error: `http_${res.status}` };
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        console.log(`[llm] NVIDIA http_${res.status}: ${detail.slice(0, 300)}`);
+        return { error: `http_${res.status}` };
+      }
 
-      const data = (await res.json()) as { choices?: { message?: { content?: string; reasoning_content?: string } }[] };
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: string; reasoning_content?: string } }[];
+      };
       const msg = data.choices?.[0]?.message;
       let text = typeof msg?.content === "string" && msg.content.length > 0 ? msg.content : "";
       if (!text && typeof msg?.reasoning_content === "string" && msg.reasoning_content.length > 0) {
+        // Thinking-only reply (non-streaming): reasoning is all we have.
         text = msg.reasoning_content;
       }
       if (text.length === 0) return { error: "empty_response" };
-      return { text };
+      return {
+        text,
+        provider: p.name,
+        model: p.model,
+        elapsedMs: Date.now() - startedAt,
+        keySource: p.userKey ? "user" : "managed",
+      };
     } catch (err) {
       if (controller.signal.aborted) return { error: "timeout" };
       return { error: "network" };
@@ -179,17 +228,31 @@ async function callProvider(p: ProviderConfig, system: string, user: string, max
   return { error: "http_429" };
 }
 
-export type LlmResult = { text: string; provider: string } | { error: string };
+export type LlmResult = ProviderReply | { error: string };
 
-export async function callLlm(system: string, user: string, userGeminiKey?: string, prefer?: string, maxTokens = 4096): Promise<LlmResult> {
-  const available = providers(userGeminiKey, prefer);
+/**
+ * Call the NVIDIA engine: the visitor's saved key first, then the server's managed
+ * NVIDIA key, then give up so the caller can serve the deterministic fallback.
+ */
+export async function callLlm(
+  system: string,
+  user: string,
+  engine: EngineRequest = {},
+  defaultMaxTokens = 4096,
+): Promise<LlmResult> {
+  const available = providers(engine);
   if (available.length === 0) return { error: "not_configured" };
+
+  const wantedTokens = Math.max(
+    1,
+    Math.min(clampNumber(engine.maxTokens, 256, 16384, defaultMaxTokens), 16384),
+  );
 
   return serialized(async () => {
     for (const p of available) {
-      const result = await callProvider(p, system, user, maxTokens);
-      if ("text" in result) return { text: result.text, provider: p.name };
-      console.log(`[llm] provider ${p.name} failed: ${result.error} — trying next`);
+      const result = await callProvider(p, system, user, wantedTokens);
+      if ("text" in result) return result;
+      console.log(`[llm] NVIDIA ${p.userKey ? "user" : "managed"} key failed: ${result.error} — trying next`);
     }
     return { error: "all_providers_failed" };
   });

@@ -9,6 +9,7 @@
 @import "./styles/base.css";
 @import "./styles/components.css";
 @import "./styles/views.css";
+@import "./styles/atelier-v2.css";
 @import "./styles/motion.css";
 
 :root {
@@ -53,7 +54,7 @@
   --success-ink: #2d4d35;
   --success-tint: #dce0d6;
   --warning: #a5762b;
-  --warning-ink: #77551f;
+  --warning-ink: #73521d;
   --warning-tint: #eae2d2;
   --error: #9e4a38;
   --error-ink: #723528;
@@ -177,15 +178,29 @@
   /* ═══ LAYOUT ═══ */
   --rail-w: 84px;
   --nav-h: 64px;
-  /* Height of the Atelier's sticky action bar. The toast offset and the bar's own
-     min-height read this token, so the two cannot drift apart (fix pass 3, R1/R2). */
+  /* Inner height of the Atelier bar; the 1px top/bottom borders make the outer
+     height 74px on desktop (QA D1). Mobile outer height is 66px. */
   --genbar-h: 72px;
   --content-max: 1240px;
+}
+
+@media (max-width: 1023.98px) {
+  :root {
+    --genbar-h: 66px;
+  }
 }
 
 @media (max-width: 1279.98px) {
   :root {
     --content-max: 1160px;
+  }
+}
+
+/* Tablet density: the Atelier frame targets main 652 / rail 204 at 1024. */
+@media (min-width: 1024px) and (max-width: 1199.98px) {
+  :root {
+    --pad-page: 2rem;
+    --gap-grid: 1.5rem;
   }
 }
 

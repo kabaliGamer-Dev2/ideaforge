@@ -50,7 +50,7 @@ export default function GenerateBar({
           ) : (
             <p className="if-generatebar__summary">{summary}</p>
           )}
-          <p className="if-generatebar__hint">Exactly three, ranked. No key or model to choose.</p>
+          <p className="if-generatebar__hint">Exactly three, ranked by fit.</p>
         </div>
         <div className="if-generatebar__action">
           <Button

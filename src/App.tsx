@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useReducer, type ReactNode } from "react";
+import { useCallback, useEffect, useReducer, type ReactNode } from "react";
 import AtelierView from "./components/atelier/AtelierView";
 import DocumentsView from "./components/documents/DocumentsView";
 import GuideView from "./components/guide/GuideView";
@@ -7,16 +7,28 @@ import ProjectView from "./components/project/ProjectView";
 import SettingsView from "./components/settings/SettingsView";
 import AppShell from "./components/shell/AppShell";
 import GatedView from "./components/shell/GatedView";
-import { askMentor, generateIdeas, generateProjectFiles, researchIdea, saveIdea, toFailure } from "@/lib/api";
+import {
+  askMentor,
+  generateIdeas,
+  generateProjectFiles,
+  getModels,
+  researchIdea,
+  saveIdea,
+  toFailure,
+} from "@/lib/api";
+import { clearStoredKey, writeStoredKey } from "@/lib/nvidia";
 import { gateFor, routeFor, useHashRoute } from "@/lib/routes";
 import {
   effectiveProfile,
   gatesFor,
+  generationEngineOf,
   generationProfileOf,
   initialWorkspace,
   isGenerationStale,
   selectedIdeaOf,
   workspaceReducer,
+  type EngineSettings,
+  type ModelCatalogue,
   type Profile,
   type ToastState,
 } from "@/lib/workspace";
@@ -29,6 +41,7 @@ export default function App() {
   const selectedIdea = selectedIdeaOf(state);
   const route = routeFor(view);
   const generationProfile = generationProfileOf(state);
+  const generationEngine = generationEngineOf(state);
   const stale = isGenerationStale(state);
   const rank =
     state.generation.status === "ready" && selectedIdea
@@ -42,16 +55,54 @@ export default function App() {
     heading?.focus();
   }, [view]);
 
+  const loadModels = useCallback(async () => {
+    dispatch({ type: "models/load" });
+    try {
+      const catalogue: ModelCatalogue = await getModels();
+      dispatch({ type: "models/success", catalogue });
+    } catch (error) {
+      const failure = toFailure(error);
+      dispatch({
+        type: "models/error",
+        message: failure.message,
+        code: failure.code,
+        retryable: failure.retryable,
+      });
+    }
+  }, []);
+
+  // The catalogue is public, small and needed by the Atelier cards: load once.
+  useEffect(() => {
+    void loadModels();
+  }, [loadModels]);
+
   const handleProfileChange = useCallback((profile: Profile) => {
     dispatch({ type: "profile/changed", profile });
+  }, []);
+
+  const handleEngineChange = useCallback((engine: EngineSettings) => {
+    dispatch({ type: "engine/changed", engine });
+  }, []);
+
+  /** Save is the only commit path for the key: write storage, then mirror it in state. */
+  const handleSaveKey = useCallback((key: string): boolean => {
+    const stored = writeStoredKey(key);
+    if (!stored) return false;
+    dispatch({ type: "key/saved", key: stored });
+    return true;
+  }, []);
+
+  const handleForgetKey = useCallback(() => {
+    clearStoredKey();
+    dispatch({ type: "key/forgotten" });
   }, []);
 
   const handleGenerate = useCallback(
     async (profile: Profile) => {
       dispatch({ type: "generate/start" });
       try {
-        // The API layer attaches the request profile as the immutable snapshot.
-        const result = await generateIdeas(profile);
+        // The API layer attaches the request profile/engine as immutable snapshots.
+        const result = await generateIdeas(profile, state.engine, state.key?.key ?? null);
         dispatch({ type: "generate/success", result });
         navigate("ideas");
       } catch (error) {
@@ -64,7 +115,7 @@ export default function App() {
         });
       }
     },
-    [navigate],
+    [navigate, state.engine, state.key],
   );
 
   const handleRegenerate = useCallback(() => {
@@ -86,26 +137,37 @@ export default function App() {
     try {
       const { id } = await saveIdea(selectedIdea);
       dispatch({ type: "save/success", dbId: id, clientId });
-      dispatch({ type: "toast/show", message: "Idea saved â€” the mentor is unlocked", tone: "success" });
+      dispatch({ type: "toast/show", message: "Idea saved — the mentor is unlocked", tone: "success" });
     } catch (error) {
       dispatch({ type: "save/error", clientId, message: toFailure(error).message });
     }
   }, [selectedIdea]);
 
-  /** Research and documents always use the generation snapshot, never live edits. */
+  /**
+   * Research, documents and the mentor reuse the generation's immutable engine
+   * contract; the key is the currently saved identity (saving/forgetting a key
+   * never invalidates a result, and a forgotten key simply falls back to the pool).
+   */
   const requestProfile = generationProfile ?? state.profile;
+  const requestEngine = generationEngine ?? state.engine;
+  const requestKey = state.key?.key ?? null;
 
   const handleRunResearch = useCallback(async () => {
     if (!selectedIdea) return;
     const ideaId = selectedIdea.id;
     dispatch({ type: "research/start", ideaId });
     try {
-      const { dossier, source, provider } = await researchIdea(selectedIdea, requestProfile);
+      const { dossier, source, provider } = await researchIdea(
+        selectedIdea,
+        requestProfile,
+        requestEngine,
+        requestKey,
+      );
       dispatch({ type: "research/success", ideaId, dossier, source, provider });
     } catch (error) {
       dispatch({ type: "research/error", ideaId, message: toFailure(error).message });
     }
-  }, [selectedIdea, requestProfile]);
+  }, [selectedIdea, requestProfile, requestEngine, requestKey]);
 
   const handleGenerateFiles = useCallback(
     async (regenerate: boolean) => {
@@ -120,6 +182,8 @@ export default function App() {
         const { files, source, provider } = await generateProjectFiles(
           selectedIdea,
           requestProfile,
+          requestEngine,
+          requestKey,
           dossier,
         );
         dispatch({ type: "files/success", ideaId, files, source, provider });
@@ -132,7 +196,7 @@ export default function App() {
         dispatch({ type: "files/error", ideaId, message: toFailure(error).message });
       }
     },
-    [selectedIdea, requestProfile, state.research],
+    [selectedIdea, requestProfile, requestEngine, requestKey, state.research],
   );
 
   const handleAskMentor = useCallback(
@@ -151,13 +215,15 @@ export default function App() {
           ideaId: state.save.dbId,
           message,
           history,
+          engine: requestEngine,
+          apiKey: requestKey,
         });
         dispatch({ type: "mentor/success", reply, source, intent });
       } catch (error) {
         dispatch({ type: "mentor/error", message: toFailure(error).message });
       }
     },
-    [selectedIdea, state.save, state.mentor.turns],
+    [selectedIdea, state.save, state.mentor.turns, requestEngine, requestKey],
   );
 
   const handleReset = useCallback(() => {
@@ -187,12 +253,23 @@ export default function App() {
       return (
         <AtelierView
           profile={state.profile}
+          engine={state.engine}
+          storedKey={state.key}
+          models={state.models}
           generation={state.generation}
           generationError={state.generationError}
+          stale={stale}
           onChange={handleProfileChange}
+          onEngineChange={handleEngineChange}
+          onSaveKey={handleSaveKey}
+          onForgetKey={handleForgetKey}
+          onRetryModels={() => {
+            void loadModels();
+          }}
           onGenerate={(profile) => {
             void handleGenerate(profile);
           }}
+          onRegenerate={handleRegenerate}
         />
       );
     }

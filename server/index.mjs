@@ -4,6 +4,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { VALID_DIFFICULTY } from "../src/lib/types.ts";
+import {
+  NVIDIA_BASE_URL,
+  NVIDIA_DEFAULT_MODEL,
+  NVIDIA_MODELS,
+  isValidModelId,
+  isValidNvidiaKey,
+  clampNumber,
+} from "../src/lib/models.ts";
 import { parseJsonObject, sanitizeIdea, rankIdeas } from "../lib/sanitize.ts";
 import { generateFallbackIdeas, mentorFallbackReply, fallbackResearch, fallbackProjectFiles } from "../lib/fallback.ts";
 import { buildGeneratePrompt, buildMentorPrompt, classifyIntent, buildResearchPrompt, buildProjectFilesPrompt } from "../lib/prompt.ts";
@@ -20,7 +28,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Safe when the file is absent (e.g. Vercel, where env vars come from the dashboard).
 const envPath = path.join(__dirname, "..", ".env.local");
 if (fs.existsSync(envPath)) {
-  for (const line of fs.readFileSync(envPath, "utf8").split("\n")) {
+  for (const rawLine of fs.readFileSync(envPath, "utf8").replace(/^\uFEFF/, "").split("\n")) {
+    // Tolerate CRLF and a UTF-8 BOM so a Windows-edited file still loads.
+    const line = rawLine.replace(/\r$/, "");
     const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
     if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
   }
@@ -31,17 +41,73 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     service: "ideaforge",
-    version: "2.0.0",
+    version: "2.1.0",
     time: new Date().toISOString(),
     llm_configured:
-      typeof process.env.LLM_API_KEY === "string" && process.env.LLM_API_KEY.length > 0,
+      typeof process.env.NVIDIA_API_KEY === "string" && process.env.NVIDIA_API_KEY.length > 0,
+    provider_policy: "nvidia-only",
     db_configured: dbConfigured(),
+    nvidia_default_model: NVIDIA_DEFAULT_MODEL,
+    nvidia_key_present:
+      typeof process.env.NVIDIA_API_KEY === "string" && process.env.NVIDIA_API_KEY.length > 0,
   });
 });
 
 // ------------------------------------------------------------- /api/generate
 const MAX_COUNT = 20;
 const MAX_DURATION = 52;
+
+// --------------------------------------------------------------- engine request
+// The browser may send the visitor's own NVIDIA key plus generation settings.
+// The key is validated, forwarded per request, never logged and never stored.
+function parseEngine(body) {
+  const b = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const rawKey = typeof b.nvidia_api_key === "string" ? b.nvidia_api_key.trim() : "";
+  if (rawKey.length > 0 && !isValidNvidiaKey(rawKey)) {
+    return {
+      error: {
+        message: "That NVIDIA key does not look valid.",
+        fields: { nvidia_api_key: "Expected an nvapi- key: 20-200 characters, no spaces." },
+      },
+    };
+  }
+  const rawModel = typeof b.nvidia_model === "string" ? b.nvidia_model.trim() : "";
+  if (rawModel.length > 0 && !isValidModelId(rawModel)) {
+    return {
+      error: {
+        message: "That model id is not valid.",
+        fields: { nvidia_model: "Expected the exact vendor/model id, e.g. nvidia/nemotron-3-ultra-550b-a55b." },
+      },
+    };
+  }
+  return {
+    engine: {
+      nvidiaApiKey: rawKey.length > 0 ? rawKey : undefined,
+      model: rawModel.length > 0 ? rawModel : NVIDIA_DEFAULT_MODEL,
+      temperature: clampNumber(b.temperature, 0, 2, 1),
+      topP: clampNumber(b.top_p, 0, 1, 0.95),
+      maxTokens: Math.round(clampNumber(b.max_tokens, 256, 16384, 16384)),
+      thinking: b.enable_thinking !== false,
+      prefer: typeof b.user_model === "string" ? b.user_model : "auto",
+    },
+  };
+}
+
+/** Response-side receipt: what actually answered, and whether the visitor's key did. */
+function engineReceipt(engine, llmResult, elapsedMs) {
+  const ok = llmResult && typeof llmResult.text === "string";
+  return {
+    provider: ok ? llmResult.provider : null,
+    model: ok ? llmResult.model : null,
+    key_source: ok ? llmResult.keySource : null,
+    requested_model: engine.model ?? null,
+    thinking: Boolean(engine.thinking),
+    temperature: engine.temperature,
+    top_p: engine.topP,
+    max_tokens: engine.maxTokens,
+    elapsed_ms: Math.max(0, Math.round(elapsedMs)),
+  };
+}
 
 function parseGenerateInput(body) {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -100,18 +166,19 @@ app.post("/api/generate", async (req, res) => {
   }
   const input = parsed.input;
 
-  const userGeminiKey =
-    typeof req.body?.user_api_key === "string" && req.body.user_api_key.trim().length > 0
-      ? req.body.user_api_key.trim()
-      : undefined;
-  const userModel = ["nvidia", "gemini", "zen", "auto"].includes(req.body?.user_model) ? req.body.user_model : "auto";
+  const parsedEngine = parseEngine(req.body);
+  if (parsedEngine.error) {
+    return res.status(422).json({ ok: false, error: "validation_failed", ...parsedEngine.error });
+  }
+  const engine = parsedEngine.engine;
+  const engineStartedAt = Date.now();
 
   let source = "llm";
   let provider = null;
   let candidates = null;
 
   const { system, user } = buildGeneratePrompt(input);
-  const llmResult = await callLlm(system, user, userGeminiKey, userModel, 12000);
+  const llmResult = await callLlm(system, user, engine);
   if ("text" in llmResult) {
     provider = llmResult.provider;
     const parsedModel = parseJsonObject(llmResult.text);
@@ -186,6 +253,7 @@ app.post("/api/generate", async (req, res) => {
     requested_count: input.count,
     returned_count: ideas.length,
     discarded_count: discardedCount,
+    engine: engineReceipt(engine, llmResult, Date.now() - engineStartedAt),
     ideas,
   });
 });
@@ -260,8 +328,12 @@ app.post("/api/mentor", async (req, res) => {
   const ideaId = typeof b.idea_id === "string" ? b.idea_id : "";
   const sessionId = typeof b.session_id === "string" ? b.session_id : "";
   const message = typeof b.message === "string" ? b.message.slice(0, 2000).trim() : "";
-  const userGeminiKey =
-    typeof b.user_api_key === "string" && b.user_api_key.trim().length > 0 ? b.user_api_key.trim() : undefined;
+  const parsedEngine = parseEngine(b);
+  if (parsedEngine.error) {
+    return res.status(422).json({ ok: false, error: "validation_failed", ...parsedEngine.error });
+  }
+  const engine = parsedEngine.engine;
+  const engineStartedAt = Date.now();
 
   if (ideaId.length === 0 || sessionId.length === 0 || message.length === 0) {
     return res.status(422).json({ ok: false, error: "validation_failed", message: "idea_id, session_id and message are required.", fields: {} });
@@ -294,7 +366,7 @@ app.post("/api/mentor", async (req, res) => {
 
   let reply;
   let source = "llm";
-  const llmResult = await callLlm(system, user, userGeminiKey);
+  const llmResult = await callLlm(system, user, engine);
   if ("text" in llmResult) {
     reply = llmResult.text;
   } else {
@@ -312,7 +384,14 @@ app.post("/api/mentor", async (req, res) => {
     console.log(`[mentor] message persist failed: ${err.message}`);
   }
 
-  res.json({ ok: true, source, intent, reply, message_id: randomUUID() });
+  res.json({
+    ok: true,
+    source,
+    intent,
+    reply,
+    message_id: randomUUID(),
+    engine: engineReceipt(engine, llmResult, Date.now() - engineStartedAt),
+  });
 });
 
 // -------------------------------------------------------------- /api/research
@@ -326,12 +405,15 @@ app.post("/api/research", async (req, res) => {
     return res.status(422).json({ ok: false, error: "validation_failed", message: "Idea is not valid.", fields: {} });
   }
 
-  const userGeminiKey =
-    typeof b.user_api_key === "string" && b.user_api_key.trim().length > 0 ? b.user_api_key.trim() : undefined;
-  const userModel = ["nvidia", "gemini", "zen", "auto"].includes(b.user_model) ? b.user_model : "auto";
+  const parsedEngine = parseEngine(b);
+  if (parsedEngine.error) {
+    return res.status(422).json({ ok: false, error: "validation_failed", ...parsedEngine.error });
+  }
+  const engine = parsedEngine.engine;
+  const engineStartedAt = Date.now();
 
   const { system, user } = buildResearchPrompt(input, idea);
-  const llmResult = await callLlm(system, user, userGeminiKey, userModel, 12000);
+  const llmResult = await callLlm(system, user, engine);
 
   let dossier;
   let source = "llm";
@@ -362,7 +444,13 @@ app.post("/api/research", async (req, res) => {
     source = "fallback";
   }
 
-  res.json({ ok: true, source, provider, dossier });
+  res.json({
+    ok: true,
+    source,
+    provider,
+    engine: engineReceipt(engine, llmResult, Date.now() - engineStartedAt),
+    dossier,
+  });
 });
 
 // --------------------------------------------------------- /api/project-files
@@ -377,12 +465,15 @@ app.post("/api/project-files", async (req, res) => {
   }
   const research = (b.research ?? {}) || {};
 
-  const userGeminiKey =
-    typeof b.user_api_key === "string" && b.user_api_key.trim().length > 0 ? b.user_api_key.trim() : undefined;
-  const userModel = ["nvidia", "gemini", "zen", "auto"].includes(b.user_model) ? b.user_model : "auto";
+  const parsedEngine = parseEngine(b);
+  if (parsedEngine.error) {
+    return res.status(422).json({ ok: false, error: "validation_failed", ...parsedEngine.error });
+  }
+  const engine = parsedEngine.engine;
+  const engineStartedAt = Date.now();
 
   const { system, user } = buildProjectFilesPrompt(input, idea, research);
-  const llmResult = await callLlm(system, user, userGeminiKey, userModel, 12000);
+  const llmResult = await callLlm(system, user, engine);
 
   let files;
   let source = "llm";
@@ -412,7 +503,109 @@ app.post("/api/project-files", async (req, res) => {
     source = "fallback";
   }
 
-  res.json({ ok: true, source, provider, files });
+  res.json({
+    ok: true,
+    source,
+    provider,
+    engine: engineReceipt(engine, llmResult, Date.now() - engineStartedAt),
+    files,
+  });
+});
+
+// ----------------------------------------------------------------- /api/models
+app.get("/api/models", (_req, res) => {
+  res.json({
+    ok: true,
+    base_url: NVIDIA_BASE_URL,
+    default_model: NVIDIA_DEFAULT_MODEL,
+    models: NVIDIA_MODELS,
+  });
+});
+
+// -------------------------------------------------------- /api/nvidia/verify
+// Validates a visitor-supplied NVIDIA key without ever logging or storing it.
+// GET /models is public on NVIDIA and does NOT prove a key — a real completion
+// probe is the only honest check. Listing models is attached best-effort after
+// the probe succeeds.
+app.post("/api/nvidia/verify", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const key = typeof req.body?.api_key === "string" ? req.body.api_key.trim() : "";
+  const model = typeof req.body?.model === "string" && isValidModelId(req.body.model) ? req.body.model.trim() : NVIDIA_DEFAULT_MODEL;
+
+  if (!isValidNvidiaKey(key)) {
+    return res.status(422).json({
+      ok: false,
+      error: "invalid_request",
+      message: "Expected an NVIDIA key: 20-200 characters, no spaces.",
+    });
+  }
+
+  const headers = { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
+
+  let probeStatus = 0;
+  try {
+    const probe = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: "Reply with the single word: ready" }],
+        max_tokens: 8,
+        temperature: 0,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    probeStatus = probe.status;
+    if (probe.status === 401 || probe.status === 403) {
+      return res.json({ ok: false, error: "invalid_key", message: "NVIDIA rejected this key (401/403)." });
+    }
+    if (probe.status === 404) {
+      return res.json({
+        ok: false,
+        error: "model_unavailable",
+        message: `The key may be valid, but NVIDIA does not serve ${model} for this account.`,
+        checked_model: model,
+      });
+    }
+    if (probe.status === 429) {
+      // The key authenticated; the account is rate limited right now.
+      return res.json({ ok: true, rate_limited: true, models_count: null, sample_models: [], model_listed: null, checked_model: model });
+    }
+    if (!probe.ok) {
+      return res.json({ ok: false, error: "unreachable", message: `NVIDIA answered ${probe.status} for this model.` });
+    }
+  } catch {
+    return res.json({ ok: false, error: "unreachable", message: "Could not reach NVIDIA. Check your connection." });
+  }
+
+  // Key authenticated. Model catalogue is best-effort (public endpoint).
+  let modelsCount = null;
+  let sampleModels = [];
+  let modelListed = null;
+  try {
+    const modelsRes = await fetch(`${NVIDIA_BASE_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(12000) });
+    if (modelsRes.ok) {
+      const data = await modelsRes.json().catch(() => null);
+      const ids = Array.isArray(data?.data)
+        ? data.data.map((entry) => (typeof entry?.id === "string" ? entry.id : "")).filter(Boolean)
+        : [];
+      modelsCount = ids.length;
+      sampleModels = ids.slice(0, 12);
+      modelListed = ids.length > 0 ? ids.includes(model) : null;
+    }
+  } catch {
+    /* listing is optional */
+  }
+
+  return res.json({
+    ok: true,
+    status: probeStatus,
+    models_count: modelsCount,
+    sample_models: sampleModels,
+    model_listed: modelListed,
+    checked_model: model,
+  });
 });
 
 // -------------------------------------------------------- static client build

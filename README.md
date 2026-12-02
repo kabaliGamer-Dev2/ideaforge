@@ -45,20 +45,23 @@ with no keys the app runs on fallback templates, with no Supabase keys it runs s
 
 | Variable | Purpose |
 |---|---|
-| `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | Primary OpenAI-compatible provider (Groq default) |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Google Gemini fallback provider |
-| `NVIDIA_API_KEY` / `NVIDIA_MODEL` | NVIDIA NIM provider |
-| `ZEN_API_KEY` / `ZEN_BASE_URL` / `ZEN_MODEL` | OpenCode Zen provider |
+| `NVIDIA_API_KEY` / `NVIDIA_MODEL` | **The only LLM provider.** Managed fallback key; default model `nvidia/nemotron-3-ultra-550b-a55b` |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Save + mentor chat persistence |
 
-A visitor's own Gemini key can be entered in the UI; it is kept in `sessionStorage` only.
+NVIDIA is the only provider: no Gemini, Groq, Zen or other model is ever used. A visitor can save
+their own NVIDIA key in the Atelier (masked field, explicit **Save**, stored in this browser's
+`localStorage`, sent only with their own generation/research requests). Without a saved key the
+server's managed key is used; if NVIDIA is unreachable the deterministic template engine answers and
+the UI labels the fallback honestly.
 
 ## API
 
 | Route | Purpose |
 |---|---|
-| `GET /api/health` | `{ ok, version, llm_configured, db_configured }` |
-| `POST /api/generate` | interests/skills/difficulty/weeks/count → ranked, sanitised ideas |
+| `GET /api/health` | `{ ok, version, llm_configured, provider_policy, db_configured, nvidia_default_model, nvidia_key_present }` |
+| `GET /api/models` | NVIDIA model catalogue + default model |
+| `POST /api/nvidia/verify` | validate a visitor NVIDIA key (real probe; never stored/logged) |
+| `POST /api/generate` | interests/skills/notes/difficulty/weeks + engine settings → ranked ideas (+ `engine` receipt) |
 | `POST /api/ideas` · `GET /api/ideas?session_id=` | save / list ideas |
 | `POST /api/mentor` | intent-classified answer grounded in a saved idea |
 | `POST /api/research` | market/gap/validation dossier for an idea |

@@ -1,4 +1,12 @@
-import type { ClientIdea, Difficulty, MentorIntent, ProjectFiles, ResearchDossier } from "@/lib/types";
+import type {
+  ClientIdea,
+  Difficulty,
+  MentorIntent,
+  ProjectFiles,
+  ResearchDossier,
+} from "@/lib/types";
+import { DEFAULT_ENGINE_PARAMS, NVIDIA_DEFAULT_MODEL, type NvidiaModelSpec } from "@/lib/models";
+import { readStoredKey, type StoredNvidiaKey } from "@/lib/nvidia";
 
 export type ViewId = "atelier" | "ideas" | "project" | "documents" | "guide" | "settings";
 export type GenMode = "automatic" | "customized";
@@ -10,7 +18,45 @@ export interface Profile {
   skills: string[];
   difficulty: Difficulty;
   duration_weeks: number;
+  /** Free-text brief passed verbatim into the advisor prompt (max 1,000 chars). */
+  notes: string;
 }
+
+/** The engine contract the user configures; part of the generation snapshot. */
+export interface EngineSettings {
+  model: string;
+  temperature: number;
+  top_p: number;
+  max_tokens: number;
+  enable_thinking: boolean;
+}
+
+/** What actually answered, as reported by the server (`engine` in every response). */
+export interface EngineReceipt {
+  provider: string | null;
+  model: string | null;
+  key_source: string | null;
+  requested_model: string | null;
+  thinking: boolean;
+  temperature: number;
+  top_p: number;
+  max_tokens: number;
+  elapsed_ms: number;
+}
+
+export interface ModelCatalogue {
+  base_url: string;
+  default_model: string;
+  models: NvidiaModelSpec[];
+}
+
+export const DEFAULT_ENGINE: EngineSettings = {
+  model: NVIDIA_DEFAULT_MODEL,
+  temperature: DEFAULT_ENGINE_PARAMS.temperature,
+  top_p: DEFAULT_ENGINE_PARAMS.topP,
+  max_tokens: DEFAULT_ENGINE_PARAMS.maxTokens,
+  enable_thinking: DEFAULT_ENGINE_PARAMS.thinking,
+};
 
 export const DEFAULT_PROFILE: Profile = {
   mode: "automatic",
@@ -18,6 +64,7 @@ export const DEFAULT_PROFILE: Profile = {
   skills: [],
   difficulty: "medium",
   duration_weeks: 12,
+  notes: "",
 };
 
 export type Async<T> =
@@ -35,6 +82,10 @@ export interface GeneratedResult {
   discardedCount: number;
   /** Immutable profile snapshot used for this generation (research/files/handoff). */
   profile: Profile;
+  /** Immutable engine snapshot used for this generation. */
+  engine: EngineSettings;
+  /** Server's receipt for what actually answered. */
+  receipt: EngineReceipt;
 }
 
 export type GenerationState =
@@ -96,6 +147,10 @@ export interface ToastState {
 
 export interface WorkspaceState {
   profile: Profile;
+  engine: EngineSettings;
+  /** The explicitly saved browser key (memory mirror of localStorage). */
+  key: StoredNvidiaKey | null;
+  models: Async<ModelCatalogue>;
   generation: GenerationState;
   generationError: { message: string; code: number; retryable: boolean } | null;
   selectedIdeaId: string | null;
@@ -113,8 +168,14 @@ export interface Gates {
   mentor: boolean;
 }
 
+/** Read once at start: the only persisted key is the one the visitor explicitly saved. */
+const storedKeyAtStart = readStoredKey();
+
 export const initialWorkspace: WorkspaceState = {
   profile: { ...DEFAULT_PROFILE, interests: [], skills: [] },
+  engine: { ...DEFAULT_ENGINE },
+  key: storedKeyAtStart,
+  models: { status: "idle" },
   generation: { status: "idle" },
   generationError: null,
   selectedIdeaId: null,
@@ -150,7 +211,18 @@ export function profilesEqual(a: Profile, b: Profile): boolean {
     a.difficulty === b.difficulty &&
     a.duration_weeks === b.duration_weeks &&
     sameList(a.interests, b.interests) &&
-    sameList(a.skills, b.skills)
+    sameList(a.skills, b.skills) &&
+    (a.notes ?? "").trim() === (b.notes ?? "").trim()
+  );
+}
+
+export function enginesEqual(a: EngineSettings, b: EngineSettings): boolean {
+  return (
+    a.model === b.model &&
+    a.temperature === b.temperature &&
+    a.top_p === b.top_p &&
+    a.max_tokens === b.max_tokens &&
+    a.enable_thinking === b.enable_thinking
   );
 }
 
@@ -163,10 +235,22 @@ export function generationProfileOf(state: WorkspaceState): Profile | null {
   return null;
 }
 
-/** True when the form profile has been edited since the sheets were generated. */
+/** The immutable engine snapshot attached to the current generation, if any. */
+export function generationEngineOf(state: WorkspaceState): EngineSettings | null {
+  if (state.generation.status === "ready") return state.generation.data.engine;
+  if (state.generation.status === "loading" && state.generation.previous) {
+    return state.generation.previous.engine;
+  }
+  return null;
+}
+
+/** True when the brief or the engine contract has been edited since the sheets. */
 export function isGenerationStale(state: WorkspaceState): boolean {
   if (state.generation.status !== "ready") return false;
-  return !profilesEqual(effectiveProfile(state.profile), state.generation.data.profile);
+  return (
+    !profilesEqual(effectiveProfile(state.profile), state.generation.data.profile) ||
+    !enginesEqual(state.engine, state.generation.data.engine)
+  );
 }
 
 export function gatesFor(state: WorkspaceState): Gates {
@@ -190,6 +274,12 @@ export function nextToastId(): number {
 
 export type WorkspaceAction =
   | { type: "profile/changed"; profile: Profile }
+  | { type: "engine/changed"; engine: EngineSettings }
+  | { type: "key/saved"; key: StoredNvidiaKey }
+  | { type: "key/forgotten" }
+  | { type: "models/load" }
+  | { type: "models/success"; catalogue: ModelCatalogue }
+  | { type: "models/error"; message: string; code: number; retryable: boolean }
   | { type: "generate/start" }
   | { type: "generate/success"; result: GeneratedResult }
   | { type: "generate/error"; message: string; code: number; retryable: boolean }
@@ -226,6 +316,32 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
   switch (action.type) {
     case "profile/changed":
       return { ...state, profile: action.profile };
+
+    case "engine/changed":
+      return { ...state, engine: action.engine };
+
+    case "key/saved":
+      return { ...state, key: action.key };
+
+    case "key/forgotten":
+      return { ...state, key: null };
+
+    case "models/load":
+      return { ...state, models: { status: "loading" } };
+
+    case "models/success":
+      return { ...state, models: { status: "ready", data: action.catalogue } };
+
+    case "models/error":
+      return {
+        ...state,
+        models: {
+          status: "error",
+          message: action.message,
+          code: action.code,
+          retryable: action.retryable,
+        },
+      };
 
     case "generate/start":
       return {
@@ -387,7 +503,14 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return state.toast?.id === action.id ? { ...state, toast: null } : state;
 
     case "workspace/reset":
-      return { ...initialWorkspace, profile: { ...DEFAULT_PROFILE, interests: [], skills: [] } };
+      // The saved NVIDIA key is identity, not workspace content: it survives a
+      // session reset exactly as it survives a reload, and only Forget removes it.
+      return {
+        ...initialWorkspace,
+        profile: { ...DEFAULT_PROFILE, interests: [], skills: [] },
+        key: state.key,
+        models: state.models,
+      };
 
     default:
       return state;

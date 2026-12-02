@@ -1,5 +1,6 @@
 import FallbackNotice from "./FallbackNotice";
 import IdeaBoard from "./IdeaBoard";
+import IdeaReceiptStrip from "./IdeaReceiptStrip";
 import SkeletonCard from "./SkeletonCard";
 import StatusPill from "@/components/shell/StatusPill";
 import ViewHeader from "@/components/shell/ViewHeader";
@@ -60,6 +61,9 @@ export default function IdeasView({
         actions={actions}
       />
 
+      {/* The same receipt as the Atelier, carried onto the results. */}
+      {generation.status === "ready" ? <IdeaReceiptStrip result={generation.data} /> : null}
+
       {current ? (
         <div className="if-ideas__board">
           {loading ? (
@@ -79,14 +83,19 @@ export default function IdeasView({
           {stale && !loading ? (
             <Notice
               tone="info"
-              title="Profile changed since these sheets"
+              title="Brief or engine changed since these sheets"
               action={{ label: "Regenerate", onClick: onRegenerate }}
             >
-              You edited the profile after generating. This ledger keeps the original request; research
-              and documents for a sheet use that same snapshot. Regenerate to match your new profile.
+              You edited the brief or the engine contract after generating. This ledger keeps the
+              original request; research and documents for a sheet use that same snapshot. Regenerate
+              to match your new settings.
             </Notice>
           ) : null}
-          <FallbackNotice source={current.source} provider={current.provider} />
+          <FallbackNotice
+            source={current.source}
+            provider={current.provider}
+            keySource={current.receipt?.key_source ?? null}
+          />
           {count > 0 && count < 3 ? (
             <Notice tone="info" title="Fewer sheets than requested">
               The model returned {count} usable {count === 1 ? "idea" : "ideas"} this time, so this
@@ -142,3 +151,5 @@ export default function IdeasView({
     </div>
   );
 }
+
+/* v2 receipt strip wiring */

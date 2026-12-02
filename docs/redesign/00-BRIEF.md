@@ -236,3 +236,21 @@ Screenshots go to `.design-review/` (gitignored). Never print secrets from `.env
 - Backend diff empty: `git status --short` shows only allowed frontend/docs/test files.
 - Final report (root) lists: original problems, design system decisions, modified/created files,
   agent summaries, scorecard, responsive + a11y + build results, remaining issues (honest).
+
+---
+
+## Addendum (Atelier v2, 2026-12-02) — provider policy updated by direct user request
+
+- **NVIDIA is the only LLM provider** (was: "NVIDIA only" as a UI policy backed by a multi-provider
+  server pool; the pool is now physically NVIDIA-only in lib/llm.ts). No Gemini/Groq/Zen/other model
+  is ever called. Deterministic templates remain the last-resort answer and stay labelled as fallback.
+- The visitor may now **save their own NVIDIA API key** in the Atelier (explicit Save ? this browser's
+  localStorage; masked thereafter; Forget removes it). Supersedes §2.4's "remove key UI" rule, which
+  applied to the retired Gemini/key-modal UI. No other provider UI may return.
+- Default model is **
+vidia/nemotron-3-ultra-550b-a55b** (Nemotron 3 Ultra 550B); the NVIDIA REST
+  body uses top-level chat_template_kwargs: { enable_thinking: true } (the SDK's extra_body envelope
+  is rejected by the REST API), 	emperature 1, 	op_p 0.95, max_tokens 16384, and consumes
+  easoning_content when content is empty.
+- Backend changes are authorised for this feature only; API additions are documented in
+  10-ATELIER-V2-SPEC.md §3. The previous frontend-only constraint does not apply to this pass.

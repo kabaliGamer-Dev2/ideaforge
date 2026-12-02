@@ -11,7 +11,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://localhost:4000",
+      // Overridable so QA can run a deterministic, no-live-key API instance on
+      // another port without touching the development stack.
+      "/api": process.env.VITE_API_PROXY ?? "http://localhost:4000",
     },
     watch: {
       // The file-edit tool stages atomic writes in transient `<name>.tmpdir` folders

@@ -395,3 +395,200 @@ sticky GenerateBar CTA on Atelier. Fixed with a `:has(.if-generatebar)` lift
 - Project sticky section index and full component dedup (Settings/Guide section
   shells) remain minor cleanup items.
 
+---
+
+## 8. Atelier v2 — The Commission Ledger (key vault, model deck, engine controls, visible logic)
+
+Inputs: `10-ATELIER-V2-SPEC.md` (product/API contract) and
+`11-ATELIER-V2-VISUAL.md` (authoritative composition/component/motion/copy specs;
+amendments A1–A8 implemented). Backend was ready and live-tested; no backend files
+(`server/`, `lib/`, `api/`, `.env*`) were changed by this pass.
+
+### 8.1 Architecture
+
+- **New libraries:** `src/lib/nvidia.ts` — the only key storage (`localStorage["ideaforge.nvidia.key"]`
+  = `{key, savedAt}`), malformed-value handling, `maskKey`, `formatSavedAt`, key
+  test state types. `src/lib/scope.ts` — the three real scope presets and note rule.
+  `models.ts` (already shared with the server) gained `displayModelShort` / `modelIdTail`.
+- **State (`workspace.ts`):** `Profile.notes`; `EngineSettings {model, temperature,
+  top_p, max_tokens, enable_thinking}`; `KeyState` mirrored into the reducer from
+  storage once; `Async<ModelCatalogue>`; `GeneratedResult` now carries immutable
+  `profile` **and** `engine` snapshots plus the server's `EngineReceipt`.
+  `isGenerationStale` compares the effective brief **and** the engine contract;
+  saving/forgetting a key is identity-only and never marks a run stale.
+- **API (`api.ts`):** `getModels()` (`GET /api/models`), `verifyKey()` (`POST
+  /api/nvidia/verify`, returns valid/invalid_key/model_unavailable/unreachable),
+  and `generate/research/project-files/mentor` all send `nvidia_model`,
+  `temperature`, `top_p`, `max_tokens`, `enable_thinking`, `notes`, and the saved
+  `nvidia_api_key` only when one is stored and a real request is made. Research,
+  documents and the mentor reuse the generation snapshot's engine settings and the
+  current saved key identity.
+- **Components (`src/components/atelier/`):** `RunCard` (card ≥1024 / strip <1024),
+  `BriefIndex`, `ScopePresets`, `NotesBrief`, `EngineStatusBand`, `EngineContract`,
+  `KeyVault`, `ModelDeck`, `EngineControls`, `LogicPipeline` (+ exported
+  `PipelineIndex`), `GenerationReceipt`, `logic-copy.ts`; Ideas gained
+  `IdeaReceiptStrip`. `AtelierView` is the 12-col frame (`main 1–9` + sticky
+  `rail 10–12`, 6-col inner section grid), `AtelierHero` carries the mechanism h1,
+  lead, ModeSwitch and four-band index. `src/styles/atelier-v2.css` is imported
+  after `views.css`; only Atelier + the Ideas strip are styled. No other view was
+  restyled.
+- **Composition:** `01 BRIEF` (interests → presets → notes, margin `BriefIndex`),
+  `02 PRACTICE` (Automatic summary or the existing 54-chip palette + constraints,
+  de-carded margin `SkillSummary`), `03 ENGINE` (plate → key vault → model deck →
+  controls, margin `EngineContract`), `04 LOGIC` (five live steps + chain + JSON
+  shape + formula + receipt, margin `PipelineIndex`). Below 768 `03`/`04` are
+  instant disclosures with summary lines (`hidden` only while collapsed; CSS
+  forces them open ≥768); the RunStrip sits in flow above the bar, and the
+  interests field is clear of the bar at 390 **and** 360.
+
+### 8.2 Security contract (verified, not assumed)
+
+- Typing a key causes **0** requests and **0** storage writes; Save is the only
+  commit path and persists only `ideaforge.nvidia.key`.
+- Reload restores the value **masked** (password input + "Stored … this browser
+  only" chip); Forget confirms in the shared Dialog (Cancel focused) and removes
+  storage, showing "Key removed from this browser.".
+- Test is the only caller of `/api/nvidia/verify` and uses the draft key for that
+  click only; synthetic key ⇒ honest rejection; the live dev key ⇒ `Valid — 30
+  models available · Ultra 550B present`, and the plate turns forest `PRIMED`
+  only after that real result.
+- The raw key appears only in the password input's value (documented storage
+  location). It never appears in any other DOM attribute, `title`, `aria-label`,
+  text, URL, console output, toast, or storage key. A generation with a typed but
+  unsaved key sends **no** key field; a generation with a saved key sends it in the
+  POST body (never the URL).
+- The managed server engine remains the no-key fallback and Generate is never
+  disabled for lack of a key; fallback runs are named, never presented as a model.
+
+### 8.3 Verification actually run
+
+| Command / script | Result |
+|---|---|
+| `node node_modules/typescript/bin/tsc --noEmit` | **exit 0, clean** |
+| `npm run check` | **29 passed / 0 failed** |
+| `npm run build` | **success** — CSS 94.89 kB (gzip 14.56), JS 333.41 kB (gzip 100.48) |
+| Live browser verification (`verify.mjs`, real key) | **26/26** — key save/reload/forget/test states, armed plate `rgb(31,61,40)`, notes+engine payload, receipt strip (`3/3 returned · 0 discarded`, real elapsed), engine-change STALE, 390 input above bar, 1024 frame main 651 / rail 201, six-width no-overflow, no key leak |
+| Cross-view payload flow (`flows.mjs`) | **11/11** — unsaved draft never sent; research / project-files / mentor all carry engine fields + saved key and the notes snapshot; Ideas/Project/Documents/Guide/Settings still render with one h1 and no horizontal scroll |
+| Rendered audit (`audit.mjs`) | contrast **0 violations**, coarse-pointer **0 undersized targets**, reduced motion **0 animations/transitions**, content opacity 1 |
+| Screenshots | `.design-review/atelier-v2/`: `atelier-armed-1440.png`, `atelier-armed-full-1440.png`, `atelier-stale-1440.png`, `atelier-1024.png`, `atelier-390-engine-open.png`, `atelier-390-engineplate.png`, `atelier-390-full.png`, `ideas-receipt-1440.png` |
+
+### 8.4 Deviations / notes for QA and design
+
+- **Model copy is server data.** Card names, ids, params and blurbs come from
+  `GET /api/models` (the authoritative payload). The spec's expected table is the
+  expected payload, not a substitute; loading shows skeleton geometry and failure
+  shows an honest Notice + Retry, never invented models.
+- **Page length.** At 1440 the fully-expanded Atelier is ~5,045 px (the spec
+  predicted ~2.6–3k). The extra height is the complete KeyVault handling ledger,
+  real controls and the five-step JSON/formula/receipt section. No filler was
+  added; a later density pass could fold the long JSON shape behind a disclosure
+  without losing the logic.
+- **Old QA suite.** `scripts/frontend-test.mjs` still asserts Atelier **v1**
+  (`.if-sessionledger`, section titles `Your practice/Technology palette/
+  Constraints`, one-section Automatic, 54-chip assertions in old order) and its
+  real-model waits are shorter than Ultra's 45–90 s generation. It was not edited
+  (per instruction). It aborts at v1 selectors; the new acceptance list in
+  `11` §8 must drive the QA extension. Non-Atelier views were re-checked
+  independently in `flows.mjs`.
+- **Engine plate height** is 76 px at 1440 after shortening the state sub-lines;
+  it grows when a long custom model id wraps.
+- **Toast policy:** no toast is produced on the Atelier; Save/Test/Forget copy is
+  inline in the KeyVault status line (the result is the only live region).
+- The slider's only inline style is the `--range-fill` state custom property; no
+  gradient, no `accent-color`, no other inline layout style, no pill/gradient/
+  purple/glass additions, no fabricated counts or progress.
+- Vite's dev watcher occasionally served a stale transform after atomic file
+  rewrites during this pass; files were touched/re-requested before verification.
+  No source workaround was added.
+
+---
+
+## 9. Fix pass 3 — security, collision and composition closure
+
+Inputs: `12-ATELIER-V2-REVIEW.md` §4 (D1–D12) and `13-ATELIER-V2-QA.md` D1/D2.
+No backend, `.env*`, `scripts/frontend-test.mjs`, or dependency changes. Only the
+Atelier surface (plus the shared `--genbar-h`/`--warning-ink` tokens) changed.
+
+### 9.1 Items closed
+
+| # | Change | Evidence |
+|---|---|---|
+| **D1** | `#if-nvidia-key` is now **uncontrolled** (ref + React state from `onChange`, DOM value set as a property only) with a defensive `removeAttribute("value")` after every render and on unmount. Typing never serialises the key. | Synthetic-marker probe: `body.innerHTML` false, `getAttribute("value") === null`, `input.value` holds the draft, no element attribute contains the marker. Save → reload masked → Forget still pass. |
+| **D2** | Eye moved **inside** the field: absolute right 8px / vertically centred, 32×32 (44×44 on coarse to meet the 44px QA floor; review said 40), input `padding-right:44/56px`, tooltip above (`Hide/Show key`). | Probe at 1440: input `[458,870,484,44]`, eye `[902,876,32,32]` fully inside; at 390: input `[20,610,350,44]`, eye `[322,612,44,44]` fully inside (44px QA floor wins over the 40 spec by 4px). |
+| **D3** | Automatic drops the 363px Practice stub; a single ruled `STACK` row inside Brief reads "Automatic — the engine chooses from all 54 technologies; medium, 12 weeks." and keeps the "Choose stack & constraints" action. Practice (palette + constraints) renders only in Customized. Numerals and the band index are mode-honest: Automatic `01 BRIEF · 02 ENGINE · 03 LOGIC`; Customized `01–04`. | Probe: Automatic sections `["Brief","Engine","Logic"]`, 3 index cells, tabs `02`/`03`, no `#if-atelier-practice`, 54 in copy; Customized 4 sections/4 cells with Practice. |
+| **D4** | Logic starts **collapsed on every first visit** (engine still opens by default ≥768) and remembers expansion in `sessionStorage["ideaforge.atelier.logic-open"]` for the session. The four-band index moved out of the hero and is now `position:sticky; top:0` with an opaque stone ground. | Collapsed default, height grows `3,584 → 4,879` when opened, sticky top = 0 after scrolling 700px. |
+| **D5** | Formula uses `white-space: pre-wrap; overflow-wrap:anywhere`; both blocks get a 1px rule, 2px radius and mono caption plates (`SCORING FORMULA`, `EXPECTED JSON SHAPE`). JSON preview is exactly 12 compact lines including every key (`roadmap` included) with a `Show full shape`/`Show less` disclosure (16-line pretty shape). Rank prose shortened to 104 chars. | Probe: formula `scrollWidth ≤ clientWidth` + `pre-wrap`; captions exact; preview 12 lines, full 16; rank 104 chars. |
+| **D6** | −/+ are 32px bordered square buttons (44px coarse) with border-control, hover `--wash-hover`, pressed `--wash-active`, disabled at clamps, aria-labels. | Probe: both 32×32/1px border desktop; 44×44 coarse. |
+| **D7** | Model card title zone reserves two lines with `line-height: var(--lh-title)`; TOTAL/ACTIVE rows now align. | Probe: TOTAL tops `[-1734, -1734]`. |
+| **D8** | `h3 "Parameters"` above the sliders; logic step titles are `h4`. | Probe: h3 list includes "Parameters"; 5 × `H4`. |
+| **D9** | Ideas receipt strip ≤640px is a single-column label/value list (no orphan cell). | Probe at 390: 3 full-width rows, no horizontal scroll. |
+| **D10** | 1024–1199 hides the rail card and uses the in-flow RunStrip; the rail returns ≥1200. | Probe: 1024 rail `none`/strip `block`; 1200 rail `block`. |
+| **D11** | Stale sentence appears once (RunCard STALE block); readiness line no longer repeats it. | Probe: "Profile or engine changed" count 1. |
+| **D12** | MANAGED plate gets stone ground + forest state word (same weight); forest remains earned only by PRIMED. | Probe: `rgb(215,210,200)` ground, `rgb(31,61,40)` state colour. |
+| **QA-D1** | `--genbar-h: 72px` at ≥1024 so the 2px border yields a **74px** outer bar; mobile stays 66px. | Probe: 74px at 1440/1024, sticky. |
+| **QA-D2** | `--warning-ink: #73521d`. | Measured 4.72:1 on stone (was 4.49:1). |
+
+Additional fix found by the pass: the key status line now prioritises the Test
+result over the transient "Saved" message, and Escape re-masks while the eye
+button has focus. Save no longer force-focuses the stored chip (so keyboard users
+can Tab from Save straight to Test); this is a deliberate deviation from `11`
+§3.8's "focus moves to the stored chip" to keep the keyboard journey working.
+The Save status is still announced by its own `role="status"` line.
+
+### 9.2 Page heights (measured, 1440×900)
+
+| State | Before (`12` §4 / implementation §8) | After |
+|---|---|---|
+| Automatic, default (Logic collapsed) | 5,045 px | **3,584 px** (−1,461) |
+| Automatic, Logic opened | — | **4,879 px** |
+| Customized, default (Logic collapsed) | 6,360 px | **4,842 px** (−1,518) |
+| 1024 Automatic | 5,559 px | **3,891 px** |
+| 390 Automatic (collapsed) | 2,407 px | **2,286 px** |
+
+### 9.3 Verification (all run)
+
+- `tsc --noEmit` exit 0; `npm run check` **29/29**; `npm run build` success —
+  CSS 98.50 kB (gzip 15.00), JS 335.20 kB (gzip 100.92).
+- Fix-pass-3 probe: **41/41** checks (D1 leak, D2 containment 1440/390, D3 mode
+  composition/index, D4 collapse+memory+sticky, D5 blocks/JSON/rank, D6 stepper,
+  D7 alignment, D8 headings, D9 receipt, D10 rail breakpoint, D11 once, D12
+  presence, tokens, six-width overflow, keyboard-only eye→Save→Test→Generate,
+  reduced motion, page heights).
+- Rendered audit: **0** contrast violations, **0** undersized coarse targets,
+  reduced motion 0 animations/transitions with content visible.
+- Live key verification was re-attempted after the changes; the dev NVIDIA
+  endpoint answered `unreachable` on this run (`Could not reach NVIDIA`), a
+  network/environment state, not a UI result. Save/reload/Forget and the Test
+  request path were re-verified with the synthetic key and a mocked valid verify
+  response; the prior pass's real-key success (`Valid — 30 models available ·
+  Ultra 550B present`, real Ultra generation 84,627 ms) is unchanged in behaviour
+  because D1–D12 touch no request semantics.
+- Screenshots: `.design-review/fixpass3/final-1440-top.png`,
+  `final-1440-full.png`, `final-1440-engine-managed.png`,
+  `final-1440-engine-primed-eye.png`, `final-1024-top.png`,
+  `final-390-top.png`, `final-390-full-collapsed.png`,
+  `final-390-engine-open.png`, `final-390-logic-open.png`,
+  `final-1440-customized-top.png`, `ideas-receipt-390.png`.
+
+### 9.4 Assertions the QA suite must update (`scripts/frontend-test.mjs`)
+
+1. §1 line ~258: Automatic now has **3** `.if-section__title` values
+   `["Brief","Engine","Logic"]`; assert 4 only in Customized.
+2. §1 line ~259: Automatic index labels are `["BRIEF","ENGINE","LOGIC"]`;
+   Customized remains the four-band set.
+3. §10 keyboard (~703–704): Save no longer moves focus to the stored chip.
+   Forward **Tab** from Save reaches `Test key`; the `Shift+Tab` step is obsolete.
+4. §13 responsive (~817): `document.querySelectorAll(".if-section__title").length`
+   is **3** in Automatic at every width, not 4.
+5. §13 responsive (~818): the rail-to-strip breakpoint is now **1200px**, not
+   1024 — at 1024 expect `runstrip` and no `runcard`; at ≥1200 expect the card.
+6. §13 (~821): the GenerateBar 76px warning no longer fires; the bar is 74px at
+   1440/1024.
+7. Any assertion that Logic is open by default at desktop must first click
+   `Show logic` (DOM text checks still pass while collapsed; visibility checks
+   need the disclosure).
+8. Mobile fold assertions are unchanged: both `Show engine` and `Show logic`
+   remain the collapsed default at 390/360.
+
+
+
